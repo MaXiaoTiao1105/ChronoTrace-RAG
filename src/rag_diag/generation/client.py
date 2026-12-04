@@ -11,6 +11,8 @@ PROMPT_VERSION = "snapshot-qa-v2"
 class Generator:
     def __init__(self, path: str):
         self.tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
+        if not self.tokenizer.chat_template:
+            raise ValueError("Use an instruction model with its official chat template")
         self.model = AutoModelForCausalLM.from_pretrained(
             path, local_files_only=True, dtype=torch.bfloat16,
             attn_implementation="eager",
@@ -35,7 +37,7 @@ class Generator:
         ]
         prompt = self.tokenizer.apply_chat_template(messages, tokenize=False,
                                                      add_generation_prompt=True)
-        inputs = self.tokenizer(prompt, return_tensors="pt").to("cuda")
+        inputs = self.tokenizer(prompt, add_special_tokens=False, return_tensors="pt").to("cuda")
         with torch.inference_mode():
             output = self.model.generate(**inputs, max_new_tokens=96, do_sample=False,
                                          pad_token_id=self.tokenizer.eos_token_id)
@@ -47,4 +49,6 @@ class Generator:
                 "unknown_citations": [c for c in citations if c not in allowed],
                 "prompt": prompt, "messages": messages, "prompt_version": PROMPT_VERSION,
                 "input_tokens": inputs.input_ids.shape[1], "output_tokens": len(generated),
-                "generation_parameters": {"do_sample": False, "max_new_tokens": 96}}
+                "model_type": self.model.config.model_type,
+                "generation_parameters": {"do_sample": False, "max_new_tokens": 96,
+                                          "dtype": "bfloat16", "attention": "eager"}}

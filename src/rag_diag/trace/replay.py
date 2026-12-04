@@ -37,7 +37,8 @@ def fingerprint(directory: str) -> dict:
 
 
 def demo(sample_path: Path, output: Path, embedding_model: str,
-         generation_model: str, seed: int, k: int) -> dict:
+         generation_model: str, seed: int, k: int,
+         baseline_only: bool = False, limit: int | None = None) -> dict:
     if not torch.cuda.is_available():
         raise RuntimeError("This workflow requires CUDA for encoding, retrieval and generation")
     if k < 1:
@@ -47,6 +48,10 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
         raise RuntimeError("Commit core changes and synchronize checkouts before running")
     sample = json.loads(sample_path.read_text())
     passages, questions = sample["passages"], sample["questions"]
+    if limit is not None:
+        if limit < 1 or not baseline_only:
+            raise ValueError("A positive limit is supported only for baseline smoke runs")
+        questions = questions[:limit]
     if not passages or not questions:
         raise ValueError("Sample must contain passages and questions")
     output.mkdir(parents=True, exist_ok=False)
@@ -54,14 +59,19 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
     torch.manual_seed(seed)
     torch.backends.cuda.matmul.allow_tf32 = False
     print("Fingerprinting local models...", flush=True)
-    provenance = {"git_commit": commit, "dataset": sample["dataset"], "seed": seed,
+    provenance = {"git_commit": commit,
+                  "git_branch": subprocess.check_output(["git", "branch", "--show-current"], text=True).strip(),
+                  "dataset": sample["dataset"], "seed": seed,
                   "sample_sha256": hashlib.sha256(sample_path.read_bytes()).hexdigest(),
                   "sample_seed": sample["seed"], "torch_version": torch.__version__,
                   "transformers_version": version("transformers"),
                   "cuda_version": torch.version.cuda, "gpu": torch.cuda.get_device_name(0),
                   "embedding_model": fingerprint(embedding_model),
                   "generation_model": fingerprint(generation_model), "k": k,
-                  "date_policy": sample["date_policy"]}
+                  "date_policy": sample["date_policy"],
+                  "mode": "baseline" if baseline_only else "demo",
+                  "split": sample.get("split", "legacy-demo"),
+                  "question_ids": [q["id"] for q in questions], "limit": limit}
     (output / "manifest.json").write_text(json.dumps(provenance, indent=2) + "\n")
     print("Encoding passages and queries on CUDA...", flush=True)
     docs, queries = encode(passages, questions, embedding_model)
@@ -75,7 +85,9 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
         previous = oldest.get(p["doc_id"])
         if previous is None or p["snapshot_date"] < passages[previous]["snapshot_date"]:
             oldest[p["doc_id"]] = i
-    indexes = {"new": list(range(len(passages))), "old": list(oldest.values())}
+    indexes = {"new": list(range(len(passages)))}
+    if not baseline_only:
+        indexes["old"] = list(oldest.values())
     store = Store(output / "trace.sqlite3")
     try:
         for name, indices in indexes.items():
@@ -120,6 +132,11 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
 
         for qi in range(len(questions)):
             run(qi, "new")
+        if baseline_only:
+            summary = {"output": str(output), "git_commit": commit, "mode": "baseline",
+                       "split": sample.get("split", "legacy-demo"), "runs": summaries}
+            (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+            return summary
         faulty = run(0, "old")
         diagnosis = store.get(f"diagnosis-{faulty}")
         if diagnosis["cause"] != "stale_index":

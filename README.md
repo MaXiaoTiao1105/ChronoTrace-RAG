@@ -83,3 +83,59 @@ chronotrace inspect --database local/runs/first-loop/trace.sqlite3 --id diagnosi
 Raw data, models, evaluation scripts and outputs remain ignored by Git. Remove a
 specific run directory under `local/runs/` to clean its artifacts; keep raw data and
 model snapshots for reuse. No service or background process is started by the CLI.
+
+## Normal RAG baseline
+
+Use a general Instruct model for evidence QA. The first baseline selects
+[`Qwen/Qwen2.5-7B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct)
+(Apache-2.0), pinned to revision `a09a35458c702b33eeacc393d103063234e8bc28`.
+It uses the existing Transformers client and official chat template; no new
+inference dependency is needed. This is a compatibility-based starting choice,
+not a measured claim that it outperforms the Coder model. Download to an ignored
+local model directory and retain any shared Coder weights.
+
+Freeze the data before model or prompt tuning:
+
+```sh
+chronotrace prepare-benchmark \
+  --raw data/raw/hoh-qas/hoh_qas_240601_241201.parquet \
+  --output local/benchmark-v1 --count 200 --stable-count 40 --seed 42
+
+chronotrace baseline \
+  --sample local/benchmark-v1/development/sample.json \
+  --output local/runs/instruct-smoke \
+  --embedding-model local/models/bge-small-en-v1.5 \
+  --generation-model local/models/Qwen2.5-7B-Instruct --limit 10
+```
+
+The benchmark takes 160 numeric changed-answer and 40 native stable-answer questions
+from distinct documents and stratifies whole documents 80/20: 160 development
+and 40 holdout questions. Sampling checks nonempty questions, snapshot order,
+short answers (at most 60 characters), literal answer support in both evidence
+versions and short evidence (at most 1200 characters). Changed answers and
+evidence must have identical nonnumeric structure; stable evidence must be
+identical across versions. This excludes obvious duration/start-date rewrites
+and status changes hidden behind unchanged answer strings. These are extractive
+support checks; question relevance and source accuracy still require review.
+The encoder rejects input beyond 512 tokens instead of silently truncating it.
+
+`split.json` freezes the seed, dataset identity, group membership, counts and
+SHA256 of each sample/reference file. Existing benchmark directories cannot be
+overwritten. `--exclude-doc-id ID` can be repeated for documents rejected during
+pre-evaluation quality review; the exclusion list is saved in `split.json`.
+Each split has separate operational samples and reference files;
+question categories and gold answers appear only in references. Develop using
+only `development/`; leave `holdout/` unopened until the final evaluation.
+This narrow numeric-change subset is not representative of all HoH-QAs.
+The original hand-inspected three-document demo remains separate and is not a
+holdout. Splits define separate retrieval corpora; no cross-split distractors
+are added in this document-scoped baseline.
+
+`baseline` records only normal queries, without injected failures or repair
+actions. `--limit` marks a small smoke run in its manifest and retains the whole
+selected split's retrieval corpus. Omit it only when ready for the complete
+baseline. The same evidence fields as `demo` are persisted, including full
+prompts, context, citations, model fingerprints, token counts and timings.
+References are never loaded by generation or diagnosis. Rule diagnosis still
+detects version-chain problems only; generation correctness needs separate
+evaluation. No held-out accuracy or repair benefit is claimed by a smoke run.
