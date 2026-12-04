@@ -20,9 +20,11 @@ def search(query: torch.Tensor, vectors: torch.Tensor, passages: list[dict],
             for rank, r in enumerate(ranks)]
 
 
-def select_context(candidates: list[dict], catalog: list[dict], as_of: str) -> list[dict]:
+def select_context(candidates: list[dict], catalog: list[dict], as_of: str,
+                   doc_id: str) -> list[dict]:
     latest = {}
     for p in catalog:
         if p["snapshot_date"] <= as_of:
             latest[p["doc_id"]] = max(latest.get(p["doc_id"], ""), p["snapshot_date"])
-    return [p for p in candidates if p["snapshot_date"] == latest[p["doc_id"]]]
+    return [p for p in candidates if p["doc_id"] == doc_id
+            and p["snapshot_date"] == latest[p["doc_id"]]]

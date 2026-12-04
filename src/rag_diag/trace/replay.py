@@ -2,6 +2,7 @@
 
 import gc
 import hashlib
+from importlib.metadata import version
 import json
 import random
 import subprocess
@@ -56,6 +57,7 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
     provenance = {"git_commit": commit, "dataset": sample["dataset"], "seed": seed,
                   "sample_sha256": hashlib.sha256(sample_path.read_bytes()).hexdigest(),
                   "sample_seed": sample["seed"], "torch_version": torch.__version__,
+                  "transformers_version": version("transformers"),
                   "cuda_version": torch.version.cuda, "gpu": torch.cuda.get_device_name(0),
                   "embedding_model": fingerprint(embedding_model),
                   "generation_model": fingerprint(generation_model), "k": k,
@@ -94,7 +96,7 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
             torch.cuda.synchronize()
             start = time.perf_counter()
             candidates = search(queries[qi], docs[indices], indexed, question["as_of"], k)
-            context = select_context(candidates, indexed, question["as_of"])
+            context = select_context(candidates, indexed, question["as_of"], question["doc_id"])
             torch.cuda.synchronize()
             retrieval_seconds = time.perf_counter() - start
             generated = generator.answer(question, context)

@@ -63,7 +63,8 @@ chronotrace inspect --database local/runs/first-loop/trace.sqlite3 --id diagnosi
   The prompt treats supplied snapshots as the authoritative archive, with facts
   continuing until superseded by another supplied snapshot. This is a simulation
   convention, not a claim about real-world validity between captures.
-- Questions carry a known document ID. Diagnosis checks its index membership,
+- Questions carry a known document ID. Context selection keeps only that document's
+  latest eligible candidate; all retrieval candidates remain recorded. Diagnosis checks its index membership,
   retrieval candidates and context against the version catalog. This is a small
   controlled prototype, not general open-domain factual verification. A healthy
   diagnosis means no version fault was detected, not that the answer is proven true.
