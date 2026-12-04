@@ -60,7 +60,9 @@ Do not commit:
 - API keys, secrets, or machine-specific paths;
 - temporary fault labels and local evaluation outputs.
 
-Keep `main` runnable. Use short feature branches for changes. Make one logical change per commit and use concise prefixes such as `feat:`, `fix:`, `docs:`, `refactor:`, and `chore:`. Before committing, check the diff and confirm that local data, credentials, and generated artifacts are absent.
+Never commit or push changes directly to `main`. Create a new branch for each new feature or independent change, and commit only on that branch. Merge into `main` only when the user authorizes the merge; keep `main` runnable. Make one logical change per commit and use concise prefixes such as `feat:`, `fix:`, `docs:`, `refactor:`, and `chore:`. Before committing, check the branch and diff and confirm that local data, credentials, and generated artifacts are absent.
+
+The local checkout is the source of code changes; the remote GPU checkout is its execution copy. Synchronize committed code through Git and verify that both checkouts use the same branch and commit before running. Do not edit tracked code independently on the remote node. Keep datasets, model caches, and run outputs outside Git, and record the dataset revision and checksum alongside each run.
 
 If a small smoke test later becomes valuable to public users, add only that minimal test deliberately; do not automatically publish the local test suite.
 
