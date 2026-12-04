@@ -1,0 +1,49 @@
+# Local-only data and generated artifacts
+/local/
+/data/raw/
+/data/processed/
+/data/indexes/
+/data/embeddings/
+/runs/
+/outputs/
+*.sqlite
+*.sqlite3
+*.db
+
+# Downloaded models and caches
+/models/
+/.cache/
+**/.cache/
+*.safetensors
+*.bin
+*.gguf
+
+# Secrets and machine-specific configuration
+.env
+.env.*
+!.env.example
+*.local.yaml
+*.local.yml
+
+# Python and tooling caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Notebooks and local reports
+*.ipynb
+*.log
+*.pdf
+*.png
+*.jpg
+*.jpeg
+
+# Course reference documents kept outside the public repository
+/*.docx
