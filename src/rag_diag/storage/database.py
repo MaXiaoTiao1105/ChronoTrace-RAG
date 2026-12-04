@@ -1,0 +1,27 @@
+"""Append-only operational evidence, separate from local gold labels."""
+
+import json
+import sqlite3
+
+
+class Store:
+    def __init__(self, path):
+        self.connection = sqlite3.connect(path)
+        self.connection.execute("""CREATE TABLE IF NOT EXISTS records (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL, parent_id TEXT,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            payload TEXT NOT NULL)""")
+
+    def put(self, identifier: str, kind: str, payload: dict, parent_id=None):
+        with self.connection:
+            self.connection.execute("INSERT INTO records(id,kind,parent_id,payload) VALUES(?,?,?,?)",
+                                    (identifier, kind, parent_id, json.dumps(payload)))
+
+    def get(self, identifier: str) -> dict:
+        row = self.connection.execute("SELECT payload FROM records WHERE id=?", (identifier,)).fetchone()
+        if row is None:
+            raise KeyError(identifier)
+        return json.loads(row[0])
+
+    def close(self):
+        self.connection.close()

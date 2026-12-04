@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chronotrace-rag"
+version = "0.1.0"
+description = "Replay and diagnose version-related RAG failures"
+requires-python = ">=3.11"
+dependencies = ["torch>=2.6", "transformers>=4.51,<6", "pyarrow>=18"]
+
+[project.scripts]
+chronotrace = "rag_diag.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

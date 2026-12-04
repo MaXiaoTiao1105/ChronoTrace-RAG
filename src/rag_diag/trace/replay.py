@@ -1,0 +1,137 @@
+"""Minimal healthy -> stale index -> diagnose -> restore workflow."""
+
+import gc
+import hashlib
+import json
+import random
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+import torch
+
+from rag_diag.diagnosis.root_cause import diagnose
+from rag_diag.embedding.encoder import encode
+from rag_diag.generation.client import Generator
+from rag_diag.retrieval.full_matrix import search, select_context
+from rag_diag.storage.database import Store
+
+
+def fingerprint(directory: str) -> dict:
+    root = Path(directory)
+    files = sorted(set(root.glob("*.safetensors")) | set(root.glob("*.json")) |
+                   set(root.glob("*.txt")))
+    if not list(root.glob("*.safetensors")):
+        raise ValueError(f"No local safetensors weights in {root}")
+    checksums = {}
+    for path in files:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+                digest.update(block)
+        checksums[path.name] = digest.hexdigest()
+    identity = hashlib.sha256(json.dumps(checksums, sort_keys=True).encode()).hexdigest()
+    return {"identity": identity, "files": checksums}
+
+
+def demo(sample_path: Path, output: Path, embedding_model: str,
+         generation_model: str, seed: int, k: int) -> dict:
+    if not torch.cuda.is_available():
+        raise RuntimeError("This workflow requires CUDA for encoding, retrieval and generation")
+    if k < 1:
+        raise ValueError("k must be positive")
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if subprocess.check_output(["git", "status", "--porcelain"], text=True).strip():
+        raise RuntimeError("Commit core changes and synchronize checkouts before running")
+    sample = json.loads(sample_path.read_text())
+    passages, questions = sample["passages"], sample["questions"]
+    if not passages or not questions:
+        raise ValueError("Sample must contain passages and questions")
+    output.mkdir(parents=True, exist_ok=False)
+    random.seed(seed)
+    torch.manual_seed(seed)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    print("Fingerprinting local models...", flush=True)
+    provenance = {"git_commit": commit, "dataset": sample["dataset"], "seed": seed,
+                  "sample_sha256": hashlib.sha256(sample_path.read_bytes()).hexdigest(),
+                  "sample_seed": sample["seed"], "torch_version": torch.__version__,
+                  "cuda_version": torch.version.cuda, "gpu": torch.cuda.get_device_name(0),
+                  "embedding_model": fingerprint(embedding_model),
+                  "generation_model": fingerprint(generation_model), "k": k,
+                  "date_policy": sample["date_policy"]}
+    (output / "manifest.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    print("Encoding passages and queries on CUDA...", flush=True)
+    docs, queries = encode(passages, questions, embedding_model)
+    torch.save({"documents": docs, "queries": queries,
+                "passage_ids": [p["id"] for p in passages],
+                "question_ids": [q["id"] for q in questions]}, output / "vectors.pt")
+    gc.collect()
+    torch.cuda.empty_cache()
+    oldest = {}
+    for i, p in enumerate(passages):
+        previous = oldest.get(p["doc_id"])
+        if previous is None or p["snapshot_date"] < passages[previous]["snapshot_date"]:
+            oldest[p["doc_id"]] = i
+    indexes = {"new": list(range(len(passages))), "old": list(oldest.values())}
+    store = Store(output / "trace.sqlite3")
+    try:
+        for name, indices in indexes.items():
+            snapshot = {"name": name, "passages": [passages[i] for i in indices],
+                        "vector_rows": indices, "vector_file": "vectors.pt"}
+            (output / f"index-{name}.json").write_text(json.dumps(snapshot, indent=2) + "\n")
+            store.put(f"index-{name}", "index", snapshot)
+        store.put("catalog", "catalog", {"passages": passages})
+        store.put("manifest", "manifest", provenance)
+        print("Loading local generation model on CUDA...", flush=True)
+        generator = Generator(generation_model)
+        summaries = []
+
+        def run(qi: int, name: str, parent=None) -> str:
+            question = questions[qi]
+            indices = indexes[name]
+            indexed = [passages[i] for i in indices]
+            torch.cuda.synchronize()
+            start = time.perf_counter()
+            candidates = search(queries[qi], docs[indices], indexed, question["as_of"], k)
+            context = select_context(candidates, indexed, question["as_of"])
+            torch.cuda.synchronize()
+            retrieval_seconds = time.perf_counter() - start
+            generated = generator.answer(question, context)
+            torch.cuda.synchronize()
+            elapsed = time.perf_counter() - start
+            rid = uuid.uuid4().hex
+            evidence = {"question": question, "index_version": f"index-{name}",
+                        "index_passage_ids": [p["id"] for p in indexed],
+                        "candidates": candidates, "context": context, **generated,
+                        "retrieval_seconds": retrieval_seconds,
+                        "generation_seconds": elapsed - retrieval_seconds,
+                        "total_seconds": elapsed, "manifest_id": "manifest"}
+            store.put(rid, "run", evidence, parent)
+            diagnosis = diagnose(evidence, store.get("catalog")["passages"])
+            store.put(f"diagnosis-{rid}", "diagnosis", diagnosis, rid)
+            summaries.append({"run_id": rid, "question_id": question["id"],
+                              "index": name, "answer": generated["answer"],
+                              "cause": diagnosis["cause"]})
+            print(json.dumps(summaries[-1]), flush=True)
+            return rid
+
+        for qi in range(len(questions)):
+            run(qi, "new")
+        faulty = run(0, "old")
+        diagnosis = store.get(f"diagnosis-{faulty}")
+        if diagnosis["cause"] != "stale_index":
+            raise RuntimeError("Evidence does not justify an index restoration")
+        action = uuid.uuid4().hex
+        store.put(action, "repair", {"from_index": "index-old", "to_index": "index-new",
+                                   "reason": diagnosis, "rollback_index": "index-old"}, faulty)
+        run(0, "new", action)
+        for qi, question in enumerate(questions):
+            if question["id"].endswith("-stable"):
+                run(qi, "new", action)
+        summary = {"output": str(output), "git_commit": commit, "runs": summaries,
+                   "repair_id": action, "rollback_index": "index-old"}
+        (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        return summary
+    finally:
+        store.close()
