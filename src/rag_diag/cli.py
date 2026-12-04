@@ -16,6 +16,7 @@ def main():
     benchmark = commands.add_parser("prepare-benchmark", help="Freeze document-grouped development/holdout samples")
     benchmark.add_argument("--raw", type=Path, required=True)
     benchmark.add_argument("--output", type=Path, required=True, help="A new benchmark directory")
+    benchmark.add_argument("--embedding-model", required=True, help="Local BGE tokenizer directory")
     benchmark.add_argument("--count", type=int, default=200)
     benchmark.add_argument("--stable-count", type=int, default=40)
     benchmark.add_argument("--seed", type=int, default=42)
@@ -41,7 +42,7 @@ def main():
     elif args.command == "prepare-benchmark":
         from rag_diag.ingest.loader import prepare_benchmark
         result = prepare_benchmark(args.raw, args.output, args.count, args.stable_count,
-                                   args.seed, args.exclude_doc_id)
+                                   args.seed, args.exclude_doc_id, args.embedding_model)
     elif args.command in ("demo", "baseline"):
         from rag_diag.trace.replay import demo
         result = demo(args.sample, args.output, args.embedding_model,

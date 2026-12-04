@@ -99,6 +99,7 @@ Freeze the data before model or prompt tuning:
 ```sh
 chronotrace prepare-benchmark \
   --raw data/raw/hoh-qas/hoh_qas_240601_241201.parquet \
+  --embedding-model local/models/bge-small-en-v1.5 \
   --output local/benchmark-v1 --count 200 --stable-count 40 --seed 42
 
 chronotrace baseline \
@@ -112,7 +113,9 @@ The benchmark takes 160 numeric changed-answer and 40 native stable-answer quest
 from distinct documents and stratifies whole documents 80/20: 160 development
 and 40 holdout questions. Sampling checks nonempty questions, snapshot order,
 short answers (at most 60 characters), literal answer support in both evidence
-versions and short evidence (at most 1200 characters). Changed answers and
+versions and short evidence (at most 1200 characters and 512 BGE tokens).
+The actual local embedding tokenizer checks both evidence and instructed queries;
+its file checksum is frozen with the split. Changed answers and
 evidence must have identical nonnumeric structure; stable evidence must be
 identical across versions. This excludes obvious duration/start-date rewrites
 and status changes hidden behind unchanged answer strings. These are extractive

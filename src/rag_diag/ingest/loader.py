@@ -77,7 +77,8 @@ def prepare(raw: Path, output: Path, count: int, seed: int) -> dict:
 
 def prepare_benchmark(raw: Path, output: Path, count: int = 200,
                       stable_count: int = 40, seed: int = 42,
-                      excluded_doc_ids: list[str] | None = None) -> dict:
+                      excluded_doc_ids: list[str] | None = None,
+                      embedding_model: str | None = None) -> dict:
     """Freeze disjoint document groups and keep holdout content in separate files.
 
     This short-answer subset requires literal support in both snapshots. These
@@ -87,6 +88,10 @@ def prepare_benchmark(raw: Path, output: Path, count: int = 200,
         raise ValueError("Require at least five stable and five changed groups")
     if output.exists():
         raise FileExistsError("Use a new benchmark directory; frozen splits are never overwritten")
+    if embedding_model is None:
+        raise ValueError("An embedding tokenizer is required for benchmark length checks")
+    from transformers import AutoTokenizer
+    tokenizer = AutoTokenizer.from_pretrained(embedding_model, local_files_only=True)
     manifest = json.loads(raw.with_name("manifest.json").read_text())
     if hashlib.sha256(raw.read_bytes()).hexdigest() != manifest["sha256"]:
         raise ValueError("Raw dataset checksum does not match manifest")
@@ -115,6 +120,10 @@ def prepare_benchmark(raw: Path, output: Path, count: int = 200,
                 continue
             # Retain the small, explicit evidence setting, without encoder truncation.
             if any(not v["evidence"].strip() or len(v["evidence"]) > 1200 for v in versions):
+                continue
+            texts = [v["evidence"] for v in versions] + [
+                "Represent this sentence for searching relevant passages: " + row["question"]]
+            if any(len(ids) > 512 for ids in tokenizer(texts, truncation=False)["input_ids"]):
                 continue
             kind = "stable" if answers[0].casefold() == answers[1].casefold() else "changed"
             if kind == "stable" and old["evidence"] != row["evidence"]:
@@ -171,6 +180,8 @@ def prepare_benchmark(raw: Path, output: Path, count: int = 200,
     encoded = {name: json.dumps(value, indent=2) + "\n" for name, value in artifacts.items()}
     frozen = {"policy": "document_grouped_stratified_80_20_v1", "seed": seed,
               "excluded_doc_ids": sorted(excluded_doc_ids or []),
+              "embedding_tokenizer_sha256": hashlib.sha256(
+                  (Path(embedding_model) / "tokenizer.json").read_bytes()).hexdigest(),
               "dataset": manifest, "counts": summary,
               "files": {name: hashlib.sha256(text.encode()).hexdigest()
                         for name, text in encoded.items()},
