@@ -46,4 +46,5 @@ build/
 *.jpeg
 
 # Course reference documents kept outside the public repository
-/*.docx
+*.docx
+.DS_Store
