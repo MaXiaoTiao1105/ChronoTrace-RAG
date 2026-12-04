@@ -86,7 +86,11 @@ model snapshots for reuse. No service or background process is started by the CL
 
 ## Normal RAG baseline
 
-Use a general Instruct model for evidence QA. The first baseline selects
+Use a general Instruct model for evidence QA. The development smoke run uses
+[`Qwen/Qwen2.5-3B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct),
+pinned to `aa8e72537993ba99e69dfaafa59ed015b17504d1` (Qwen Research license).
+This fits the available shared GPU without changing the inference architecture.
+The larger installed alternative is
 [`Qwen/Qwen2.5-7B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct)
 (Apache-2.0), pinned to revision `a09a35458c702b33eeacc393d103063234e8bc28`.
 It uses the existing Transformers client and official chat template; no new
@@ -106,7 +110,7 @@ chronotrace baseline \
   --sample local/benchmark-v1/development/sample.json \
   --output local/runs/instruct-smoke \
   --embedding-model local/models/bge-small-en-v1.5 \
-  --generation-model local/models/Qwen2.5-7B-Instruct --limit 10
+  --generation-model local/models/Qwen2.5-3B-Instruct --limit 10
 ```
 
 The benchmark takes 160 numeric changed-answer and 40 native stable-answer questions
