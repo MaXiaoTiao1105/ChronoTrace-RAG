@@ -2,22 +2,15 @@
 
 import torch
 
+from rag_diag.retrieval.exact import ExactIndex
+
 
 def search(query: torch.Tensor, vectors: torch.Tensor, passages: list[dict],
            as_of: str, k: int = 5) -> list[dict]:
-    if k < 1:
-        raise ValueError("k must be positive")
-    visible = sorted((i for i, p in enumerate(passages) if p["snapshot_date"] <= as_of),
-                     key=lambda i: passages[i]["id"])
-    if not visible:
-        return []
-    with torch.inference_mode():
-        scores = (query.to("cuda") @ vectors[visible].to("cuda").T).flatten()
-        # Stable sorting is deliberately used for the small exact baseline.
-        ranks = torch.argsort(scores, descending=True, stable=True)[:k].cpu().tolist()
-        values = scores.cpu().tolist()
-    return [{**passages[visible[r]], "score": values[r], "rank": rank + 1}
-            for rank, r in enumerate(ranks)]
+    """Compatibility entry point for exact retrieval of one query."""
+    if query.ndim == 1:
+        query = query.unsqueeze(0)
+    return ExactIndex(vectors, passages).search(query, [as_of], k).candidates[0]
 
 
 def select_context(candidates: list[dict], catalog: list[dict], as_of: str,

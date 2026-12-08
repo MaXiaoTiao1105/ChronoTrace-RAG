@@ -55,8 +55,10 @@ chronotrace inspect --database local/runs/first-loop/trace.sqlite3 --id diagnosi
 
 ## Scope and data
 
-- Retrieval uses a full GPU matrix and stable score sorting, with passage ID as
-  the tie breaker. Blocked retrieval and performance benchmarking come later.
+- Retrieval scores a batch against the full GPU matrix by default. Pass
+  `--block-size` to `demo` or `baseline` to stream host-resident document vectors
+  and merge local top-k lists. Both modes filter future snapshots per query and
+  use ascending passage ID for ties.
 - Dates mean **observed snapshot dates**, not verified real-world effective dates.
   The context chooses the latest eligible snapshot for each document. The old
   index deliberately lacks the newer snapshot.
@@ -146,3 +148,33 @@ prompts, context, citations, model fingerprints, token counts and timings.
 References are never loaded by generation or diagnosis. Rule diagnosis still
 detects version-chain problems only; generation correctness needs separate
 evaluation. No held-out accuracy or repair benefit is claimed by a smoke run.
+
+## GPU retrieval experiment
+
+```sh
+CUDA_VISIBLE_DEVICES=0 chronotrace benchmark-retrieval \
+  --sample local/benchmark-v1/development/sample.json \
+  --embedding-model local/models/bge-small-en-v1.5 \
+  --output local/runs/retrieval-budget \
+  --query-batches 8 32 --blocks 256 8192 --stress-rows 64000 240000 \
+  --budget-mib 256 --repeats 30 --k 5
+```
+
+The experiment saves the GPU-encoded, normalized FP32 document and query vectors.
+The small corpus uses the sampled document snapshots and checks each timed query
+against an independent FP64 CPU reference. Comparisons require identical ranked
+passage IDs and score errors within `1e-6 + 1e-5 * abs(reference)`. Larger
+corpora add seeded, normalized synthetic vectors to measure scaling. A stress
+configuration compares with the full run at the same corpus size and query
+batch, or with the first completed blocked run when the full run exceeds budget.
+Use the real corpus for data quality evaluation.
+
+The 256 MiB limit applies to the PyTorch allocator during retrieval, after the
+encoder is released. The report distinguishes vector storage, the estimated
+FP32 score matrix (`queries × passages × 4` bytes), and measured peak allocated
+and reserved CUDA memory. The benchmark skips configurations whose estimated
+minimum working set exceeds the budget and records any allocator failures.
+End-to-end P95 is measured per query batch from host input to ranked results.
+Throughput counts queries. Transfer, scoring/selection and merge timings use
+CUDA events in separate profiled batches. The `trace.sqlite3` stores individual
+batch times, query offsets, candidates, index hashes, and run configuration.

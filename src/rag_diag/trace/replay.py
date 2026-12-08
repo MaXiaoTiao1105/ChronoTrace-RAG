@@ -15,7 +15,8 @@ import torch
 from rag_diag.diagnosis.root_cause import diagnose
 from rag_diag.embedding.encoder import encode
 from rag_diag.generation.client import Generator
-from rag_diag.retrieval.full_matrix import search, select_context
+from rag_diag.retrieval.exact import ExactIndex
+from rag_diag.retrieval.full_matrix import select_context
 from rag_diag.storage.database import Store
 
 
@@ -38,11 +39,12 @@ def fingerprint(directory: str) -> dict:
 
 def demo(sample_path: Path, output: Path, embedding_model: str,
          generation_model: str, seed: int, k: int,
-         baseline_only: bool = False, limit: int | None = None) -> dict:
+         baseline_only: bool = False, limit: int | None = None, *,
+         block_size: int | None = None) -> dict:
     if not torch.cuda.is_available():
         raise RuntimeError("This workflow requires CUDA for encoding, retrieval and generation")
-    if k < 1:
-        raise ValueError("k must be positive")
+    if k < 1 or (block_size is not None and block_size < k):
+        raise ValueError("Require k >= 1 and block size >= k")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if subprocess.check_output(["git", "status", "--porcelain"], text=True).strip():
         raise RuntimeError("Commit core changes and synchronize checkouts before running")
@@ -68,6 +70,7 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
                   "cuda_version": torch.version.cuda, "gpu": torch.cuda.get_device_name(0),
                   "embedding_model": fingerprint(embedding_model),
                   "generation_model": fingerprint(generation_model), "k": k,
+                  "retrieval_block_size": block_size,
                   "date_policy": sample["date_policy"],
                   "mode": "baseline" if baseline_only else "demo",
                   "split": sample.get("split", "legacy-demo"),
@@ -90,9 +93,11 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
         indexes["old"] = list(oldest.values())
     store = Store(output / "trace.sqlite3")
     try:
+        prepared = {}
         for name, indices in indexes.items():
             snapshot = {"name": name, "passages": [passages[i] for i in indices],
                         "vector_rows": indices, "vector_file": "vectors.pt"}
+            prepared[name] = ExactIndex(docs[indices], snapshot["passages"])
             (output / f"index-{name}.json").write_text(json.dumps(snapshot, indent=2) + "\n")
             store.put(f"index-{name}", "index", snapshot)
         store.put("catalog", "catalog", {"passages": passages})
@@ -103,12 +108,12 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
 
         def run(qi: int, name: str, parent=None) -> str:
             question = questions[qi]
-            indices = indexes[name]
-            indexed = [passages[i] for i in indices]
+            index = prepared[name]
             torch.cuda.synchronize()
             start = time.perf_counter()
-            candidates = search(queries[qi], docs[indices], indexed, question["as_of"], k)
-            context = select_context(candidates, indexed, question["as_of"], question["doc_id"])
+            candidates = index.search(queries[qi:qi + 1], [question["as_of"]], k,
+                                      block_size=block_size).candidates[0]
+            context = select_context(candidates, index.passages, question["as_of"], question["doc_id"])
             torch.cuda.synchronize()
             retrieval_seconds = time.perf_counter() - start
             generated = generator.answer(question, context)
@@ -116,7 +121,7 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
             elapsed = time.perf_counter() - start
             rid = uuid.uuid4().hex
             evidence = {"question": question, "index_version": f"index-{name}",
-                        "index_passage_ids": [p["id"] for p in indexed],
+                        "index_passage_ids": [passages[i]["id"] for i in indexes[name]],
                         "candidates": candidates, "context": context, **generated,
                         "retrieval_seconds": retrieval_seconds,
                         "generation_seconds": elapsed - retrieval_seconds,

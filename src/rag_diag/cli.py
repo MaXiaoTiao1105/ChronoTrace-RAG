@@ -31,7 +31,19 @@ def main():
         command.add_argument("--generation-model", required=True, help="Local general Instruct model directory")
         command.add_argument("--seed", type=int, default=42)
         command.add_argument("--k", type=int, default=5)
+        command.add_argument("--block-size", type=int, help="Stream document windows of this size")
     baseline.add_argument("--limit", type=int, help="First N questions for a development smoke run")
+    retrieval = commands.add_parser("benchmark-retrieval", help="Compare exact retrieval under a CUDA budget")
+    retrieval.add_argument("--sample", type=Path, required=True)
+    retrieval.add_argument("--embedding-model", required=True)
+    retrieval.add_argument("--output", type=Path, required=True)
+    retrieval.add_argument("--seed", type=int, default=42)
+    retrieval.add_argument("--k", type=int, default=5)
+    retrieval.add_argument("--query-batches", type=int, nargs="+", default=[8, 32])
+    retrieval.add_argument("--blocks", type=int, nargs="+", default=[256, 8192])
+    retrieval.add_argument("--stress-rows", type=int, nargs="*", default=[])
+    retrieval.add_argument("--budget-mib", type=int, default=256)
+    retrieval.add_argument("--repeats", type=int, default=30)
     inspect = commands.add_parser("inspect", help="Read one recorded run or diagnosis")
     inspect.add_argument("--database", type=Path, required=True)
     inspect.add_argument("--id", required=True)
@@ -47,7 +59,13 @@ def main():
         from rag_diag.trace.replay import demo
         result = demo(args.sample, args.output, args.embedding_model,
                       args.generation_model, args.seed, args.k,
-                      baseline_only=args.command == "baseline", limit=getattr(args, "limit", None))
+                      baseline_only=args.command == "baseline", limit=getattr(args, "limit", None),
+                      block_size=args.block_size)
+    elif args.command == "benchmark-retrieval":
+        from rag_diag.trace.retrieval_benchmark import benchmark
+        result = benchmark(args.sample, args.output, args.embedding_model, seed=args.seed, k=args.k,
+                           query_batches=args.query_batches, blocks=args.blocks, stress_rows=args.stress_rows,
+                           budget_mib=args.budget_mib, repeats=args.repeats)
     else:
         from rag_diag.storage.database import Store
         if not args.database.is_file():
