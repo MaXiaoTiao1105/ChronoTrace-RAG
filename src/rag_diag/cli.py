@@ -47,6 +47,10 @@ def main():
     inspect = commands.add_parser("inspect", help="Read one recorded run or diagnosis")
     inspect.add_argument("--database", type=Path, required=True)
     inspect.add_argument("--id", required=True)
+    diagnose = commands.add_parser("diagnose", help="Check a saved run using its recorded evidence")
+    diagnose.add_argument("--database", type=Path, required=True)
+    diagnose.add_argument("--id", required=True, help="Run ID")
+    diagnose.add_argument("--final-only", action="store_true", help="Check only the final answer and citations")
     args = parser.parse_args()
     if args.command == "prepare":
         from rag_diag.ingest.loader import prepare
@@ -70,9 +74,15 @@ def main():
         from rag_diag.storage.database import Store
         if not args.database.is_file():
             parser.error("Database does not exist")
-        store = Store(args.database)
+        store = Store(args.database, read_only=True)
         try:
             result = store.get(args.id)
+            if args.command == "diagnose":
+                from rag_diag.diagnosis.root_cause import diagnose, diagnose_output
+                if args.final_only:
+                    result = diagnose_output(result)
+                else:
+                    result = diagnose(result, store.get(result.get("catalog_id", "catalog"))["passages"])
         finally:
             store.close()
     print(json.dumps(result, indent=2))

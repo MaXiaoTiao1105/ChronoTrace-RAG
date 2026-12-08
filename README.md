@@ -68,10 +68,10 @@ chronotrace inspect --database local/runs/first-loop/trace.sqlite3 --id diagnosi
 - Questions carry a known document ID. Context selection keeps only that document's
   latest eligible candidate; all retrieval candidates remain recorded. Diagnosis checks its index membership,
   retrieval candidates and context against the version catalog. This is a small
-  controlled prototype, not general open-domain factual verification. A healthy
-  diagnosis means no version fault was detected, not that the answer is proven true.
-- Gold references are only for independent evaluation; the demo and diagnosis do
-  not load them. The first loop does not implement generation-fault diagnosis.
+  controlled prototype. Its generation check handles a single numeric replacement
+  whose old value occurs in the answer while the supplied passage has the new value.
+- Gold references are only for independent evaluation. The demo and diagnosis
+  read the operational corpus and the recorded request stages.
 - Rollback is a replay using the retained `index-old.json` snapshot; automatic
   production index switching is outside this version.
 - Source: [HoH-QAs](https://huggingface.co/datasets/russwest404/HoH-QAs),
@@ -145,9 +145,12 @@ actions. `--limit` marks a small smoke run in its manifest and retains the whole
 selected split's retrieval corpus. Omit it only when ready for the complete
 baseline. The same evidence fields as `demo` are persisted, including full
 prompts, context, citations, model fingerprints, token counts and timings.
-References are never loaded by generation or diagnosis. Rule diagnosis still
-detects version-chain problems only; generation correctness needs separate
-evaluation. No held-out accuracy or repair benefit is claimed by a smoke run.
+References are reserved for separate evaluation. Replay either diagnosis against
+a saved request with `chronotrace diagnose --database PATH --id RUN_ID`. Add
+`--final-only` to use the baseline that checks for missing answers and citation
+problems. The evidence-based rule checks index membership, candidates, and actual
+context in order. When those agree, it compares a single recorded numeric change
+with the answer. Missing stage records produce an `insufficient_evidence` result.
 
 ## GPU retrieval experiment
 

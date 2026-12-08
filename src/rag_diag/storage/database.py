@@ -1,11 +1,15 @@
 """Append-only operational evidence, separate from local gold labels."""
 
 import json
+from pathlib import Path
 import sqlite3
 
 
 class Store:
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
+        if read_only:
+            self.connection = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+            return
         self.connection = sqlite3.connect(path)
         self.connection.execute("""CREATE TABLE IF NOT EXISTS records (
             id TEXT PRIMARY KEY, kind TEXT NOT NULL, parent_id TEXT,

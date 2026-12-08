@@ -12,7 +12,7 @@ from pathlib import Path
 
 import torch
 
-from rag_diag.diagnosis.root_cause import diagnose
+from rag_diag.diagnosis.root_cause import diagnose, diagnose_output
 from rag_diag.embedding.encoder import encode
 from rag_diag.generation.client import Generator
 from rag_diag.retrieval.exact import ExactIndex
@@ -129,6 +129,7 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
             store.put(rid, "run", evidence, parent)
             diagnosis = diagnose(evidence, store.get("catalog")["passages"])
             store.put(f"diagnosis-{rid}", "diagnosis", diagnosis, rid)
+            store.put(f"output-check-{rid}", "diagnosis_output_only", diagnose_output(evidence), rid)
             summaries.append({"run_id": rid, "question_id": question["id"],
                               "index": name, "answer": generated["answer"],
                               "cause": diagnosis["cause"]})
