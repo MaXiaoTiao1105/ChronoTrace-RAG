@@ -51,8 +51,22 @@ def main():
     diagnose.add_argument("--database", type=Path, required=True)
     diagnose.add_argument("--id", required=True, help="Run ID")
     diagnose.add_argument("--final-only", action="store_true", help="Check only the final answer and citations")
+    impact = commands.add_parser("impact", help="Trace requests for a document snapshot")
+    impact.add_argument("--database", type=Path, required=True)
+    impact.add_argument("--doc-id", required=True)
+    impact.add_argument("--version", help="Applicable snapshot date (YYYY-MM-DD)")
+    faults = commands.add_parser("replay-faults", help="Run version faults, repairs and rollback on CUDA")
+    faults.add_argument("--cases", type=Path, required=True, help="JSON case list with repo-relative paths")
+    faults.add_argument("--generation-model", type=Path, required=True)
+    faults.add_argument("--output", type=Path, required=True, help="New experiment directory")
+    score = commands.add_parser("score-answer", help="Compare a short answer with its reference")
+    for field in ("question", "answer", "reference"):
+        score.add_argument("--" + field, required=True)
     args = parser.parse_args()
-    if args.command == "prepare":
+    if args.command == "score-answer":
+        from rag_diag.evaluation.answers import score_answer
+        result = {"match": score_answer(args.question, args.answer, args.reference)}
+    elif args.command == "prepare":
         from rag_diag.ingest.loader import prepare
         result = prepare(args.raw, args.output, args.count, args.seed)
     elif args.command == "prepare-benchmark":
@@ -65,6 +79,9 @@ def main():
                       args.generation_model, args.seed, args.k,
                       baseline_only=args.command == "baseline", limit=getattr(args, "limit", None),
                       block_size=args.block_size)
+    elif args.command == "replay-faults":
+        from rag_diag.faults.replay import replay_faults
+        result = replay_faults(args.cases, args.generation_model, args.output)
     elif args.command == "benchmark-retrieval":
         from rag_diag.trace.retrieval_benchmark import benchmark
         result = benchmark(args.sample, args.output, args.embedding_model, seed=args.seed, k=args.k,
@@ -76,7 +93,11 @@ def main():
             parser.error("Database does not exist")
         store = Store(args.database, read_only=True)
         try:
-            result = store.get(args.id)
+            if args.command == "impact":
+                from rag_diag.diagnosis.impact import document_impact
+                result = document_impact(store, args.doc_id, args.version)
+            else:
+                result = store.get(args.id)
             if args.command == "diagnose":
                 from rag_diag.diagnosis.root_cause import diagnose, diagnose_output
                 if args.final_only:
