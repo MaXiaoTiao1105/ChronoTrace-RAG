@@ -1,20 +1,24 @@
 """Version diagnosis from operational evidence only, without reference answers."""
 
-from decimal import Decimal
 import re
 
 
-NUMBER = re.compile(r"(?<![\w.])\d+(?:,\d{3})*(?:\.\d+)?(?!\w|\.\d)")
+# Keep connected values together so that a shared endpoint or line number
+# cannot by itself establish a conflict.
+VALUE = r"\d+(?:,\d{3})*(?:\.\d+)?(?:st|nd|rd|th)?%?"
+JOIN = r"(?:\s*[-–—:/]\s*|\s+(?:and|to)\s+|,\s+)"
+GROUP = re.compile(rf"(?<![\w.]){VALUE}(?:{JOIN}{VALUE})*(?!\w|\.\d)", re.I)
 CITATION = re.compile(r"\[[^\[\]]+\]")
 SNAPSHOT_LABEL = re.compile(r"\bSnapshot:\s*\d{4}-\d{2}-\d{2}\b\.?", re.IGNORECASE)
 
 
-def _numbers(text: str) -> list[Decimal]:
-    return [Decimal(number.replace(",", "")) for number in NUMBER.findall(text)]
+def _value(text: str) -> str:
+    text = re.sub(r"(?<=\d),(?=\d)", "", text.casefold())
+    return re.sub(r"\s*[-–—]\s*", "-", text)
 
 
 def _generation_conflict(run: dict, latest: dict, eligible: list[dict]) -> dict | None:
-    """Look for a uniquely changed numeric value in a single supplied passage."""
+    """Look for an outdated numeric expression in a single supplied passage."""
     context = run["context"]
     if len(context) != 1 or context[0].get("text") != latest.get("text") or not latest.get("text"):
         return None
@@ -23,20 +27,35 @@ def _generation_conflict(run: dict, latest: dict, eligible: list[dict]) -> dict 
     if previous is None or not previous.get("text"):
         return None
     before, after = previous["text"], latest["text"]
-    if NUMBER.split(before) != NUMBER.split(after):
+    if GROUP.split(before) != GROUP.split(after):
         return None
-    old_values, new_values = _numbers(before), _numbers(after)
-    changes = [(old, new) for old, new in zip(old_values, new_values, strict=True) if old != new]
-    if len(changes) != 1:
+    body = SNAPSHOT_LABEL.sub("", CITATION.sub("", run.get("answer") or ""))
+    if re.search(r"\b(not|never|previously|formerly|unknown)\b", body, re.I):
         return None
-    old_value, new_value = changes[0]
-    if old_value in new_values or new_value in old_values:
+    observed = GROUP.findall(body)
+    if len(observed) != 1:
         return None
-    answer_body = SNAPSHOT_LABEL.sub("", CITATION.sub("", run.get("answer") or ""))
-    if _numbers(answer_body) != [old_value]:
+    value = _value(observed[0])
+    old_groups, new_groups = GROUP.findall(before), GROUP.findall(after)
+    # A single shared endpoint can still be a correct answer on its own.
+    if value in {_value(token) for token in re.findall(VALUE, after, re.I)}:
+        return None
+    if value in {_value(group) for group in new_groups}:
+        return None
+    matches = [(old, new) for old, new in zip(old_groups, new_groups, strict=True)
+               if (_value(old) == value or value in {_value(token) for token in re.findall(VALUE, old, re.I)})
+               and _value(new) != value
+               and value not in {_value(token) for token in re.findall(VALUE, new, re.I)}]
+    if len(matches) != 1:
+        return None
+    old, new = matches[0]
+    old_position = next((m.start() for m in GROUP.finditer(before) if value in {_value(token) for token in re.findall(VALUE, m.group(), re.I)}), 0)
+    qualifier = re.search(r"\b(at least|at most|more than|less than|over|under)\s*$",
+                          before[:old_position], re.I)
+    if qualifier and not re.search(r"\b" + qualifier[1] + r"\s+" + re.escape(observed[0]), body, re.I):
         return None
     return {"previous_passage": previous["id"], "context_passage": latest["id"],
-            "old_value": str(old_value), "current_value": str(new_value), "observed_value": str(old_value)}
+            "old_value": old, "current_value": new, "observed_value": observed[0]}
 
 
 def diagnose(run: dict, catalog: list[dict]) -> dict:
@@ -75,7 +94,7 @@ def diagnose(run: dict, catalog: list[dict]) -> dict:
         if conflict:
             evidence.append({"numeric_version_conflict": conflict})
     return {"cause": cause, "expected_passage": latest["id"], "evidence": evidence,
-            "limitation": "Document-scoped version chain and single numeric replacements"}
+            "limitation": "Document-scoped version chain and aligned numeric expressions"}
 
 
 def diagnose_output(run: dict) -> dict:
