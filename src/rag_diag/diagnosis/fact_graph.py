@@ -19,10 +19,12 @@ def _clean(text: str) -> str:
 def _subject(question: str) -> str | None:
     q = _clean(question).rstrip("?")
     patterns = (
-        r"what floor is (.+?)(?: located)?(?: in .+)?$",
+        r"what floor is (.+?) located(?: at| on)?(?: in .+)?$",
         r"where is (.+?)(?: located)?(?: in .+)?$",
+        r"which tram lines serve (.+)$",
         r"how many (.+?)(?: are| is| were| was)\b",
         r"what is the (?:population|number|total) of (.+)$",
+        r"(.+?) (?:is|was) located (?:at|on)\b",
     )
     for pattern in patterns:
         match = re.search(pattern, q)
@@ -69,7 +71,8 @@ def answer_graph(question: dict, answer: str) -> dict:
     body = SNAPSHOT.sub(" ", CITATION.sub(" ", answer or ""))
     return {"subject": _subject(body), "relation": _relation(question.get("text", "")),
             "values": _values(body),
-            "qualifier": (QUALIFIER.search(body).group(1).casefold() if QUALIFIER.search(body) else None)}
+            "qualifier": (QUALIFIER.search(body).group(1).casefold() if QUALIFIER.search(body) else None),
+            "negated": bool(re.search(r"\b(?:not|never|no)\b", body, re.I))}
 
 
 def validate_answer_graph(question: dict, expected: dict, answer: str, cited_ids: list[str]) -> dict:
@@ -82,6 +85,8 @@ def validate_answer_graph(question: dict, expected: dict, answer: str, cited_ids
         reasons.append("value_mismatch")
     if expected.get("qualifier") and expected["qualifier"] != observed.get("qualifier"):
         reasons.append("qualifier_mismatch")
+    if observed.get("negated"):
+        reasons.append("negation_mismatch")
     expected_subject = expected.get("subject")
     observed_subject = observed.get("subject")
     if expected_subject and observed_subject and expected_subject != observed_subject:
