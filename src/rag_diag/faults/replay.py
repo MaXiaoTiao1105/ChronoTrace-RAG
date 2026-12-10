@@ -177,7 +177,11 @@ def replay_faults(cases_path: Path, model_path: Path, output: Path):
     try:
         store.put("manifest", "manifest", manifest)
         for case in cases:
-            experiment, case_labels = replay_case(store, generator, case)
+            try:
+                experiment, case_labels = replay_case(store, generator, case)
+            except ValueError as error:
+                experiment, case_labels = {"skipped": {"reason": str(error)}}, {}
+                print(f"[{case["question_id"]}] skipped: {error}", flush=True)
             summary[case["question_id"]] = experiment
             labels.update(case_labels)
     finally:
