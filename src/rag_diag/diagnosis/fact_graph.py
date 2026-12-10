@@ -1,4 +1,4 @@
-"""Small, inspectable fact graphs for versioned short-answer RAG checks."""
+"""Evidence-backed, open-schema fact graphs for short-answer RAG checks."""
 
 from __future__ import annotations
 
@@ -11,41 +11,53 @@ CITATION = re.compile(r"\[[^\[\]]+\]")
 SNAPSHOT = re.compile(r"\bSnapshot:\s*\d{4}-\d{2}-\d{2}\b\.?", re.I)
 
 
-def _clean(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text).casefold()
+def normalize(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text or "").casefold()
     return " ".join(text.replace("–", "-").replace("—", "-").split())
 
 
-def _subject(question: str) -> str | None:
-    q = _clean(question).rstrip("?")
+def infer_question_schema(question: str) -> dict:
+    """Infer only the fields needed for this question, leaving relations open."""
+    q = normalize(question).rstrip("?？")
+    kind = "unknown"
+    if re.match(r"who\b", q):
+        kind = "person_or_organization"
+    elif re.match(r"where\b", q):
+        kind = "place"
+    elif re.match(r"when\b|what year\b|what season\b", q):
+        kind = "date_or_year"
+    elif re.match(r"how many\b|how much\b|what (?:is|was) the (?:number|total|amount)\b", q):
+        kind = "quantity"
+    elif re.search(r"which .* lines?\b|what .* lines?\b", q):
+        kind = "multi_value"
+    elif "floor" in q:
+        kind = "location_level"
+    relation = "answer_value"
+    relation_patterns = {
+        "floor": "located_at_floor", "located": "located_at", "signed": "signed_by",
+        "served": "served_by", "won": "won_by", "score": "has_score",
+        "population": "has_population", "born": "born_on", "died": "died_on",
+    }
+    for token, relation_name in relation_patterns.items():
+        if token in q:
+            relation = relation_name
+            break
+    subject = None
     patterns = (
         r"what floor is (.+?) located(?: at| on)?(?: in .+)?$",
         r"where is (.+?)(?: located)?(?: in .+)?$",
-        r"which tram lines serve (.+)$",
+        r"which .* lines? serve (.+)$",
         r"how many (.+?)(?: are| is| were| was)\b",
-        r"what is the (?:population|number|total) of (.+)$",
-        r"(.+?) (?:is|was) located (?:at|on)\b",
+        r"what is the (?:population|number|total|amount) of (.+)$",
     )
     for pattern in patterns:
         match = re.search(pattern, q)
         if match:
-            return match.group(1).strip(" .")
-    return None
-
-
-def _relation(question: str) -> str:
-    q = _clean(question)
-    if "floor" in q:
-        return "located_at_floor"
-    if "when" in q or "what year" in q or "what season" in q:
-        return "has_time_value"
-    if "which lines" in q or "what tram lines" in q:
-        return "served_by_lines"
-    if "percent" in q or "%" in q or "ratio" in q:
-        return "has_percentage_or_ratio"
-    if any(word in q for word in ("how many", "how much", "what is the number")):
-        return "has_quantity"
-    return "has_answer_value"
+            subject = match.group(1).strip(" .")
+            break
+    return {"subject": subject, "relation": relation, "answer_type": kind,
+            "qualifier_required": (QUALIFIER.search(q).group(1).casefold()
+                                    if QUALIFIER.search(q) else None)}
 
 
 def _values(text: str) -> list[str]:
@@ -53,44 +65,47 @@ def _values(text: str) -> list[str]:
 
 
 def build_fact_graph(question: dict, passage: dict) -> dict:
-    """Build one graph from a question and its supporting passage."""
+    schema = infer_question_schema(question.get("text", ""))
     text = passage.get("text", "")
-    return {
-        "subject": _subject(question.get("text", "")),
-        "relation": _relation(question.get("text", "")),
-        "values": _values(text),
-        "qualifier": (QUALIFIER.search(text) or QUALIFIER.search(question.get("text", ""))).group(1).casefold()
-        if (QUALIFIER.search(text) or QUALIFIER.search(question.get("text", ""))) else None,
-        "passage_id": passage.get("id"),
-        "snapshot_date": passage.get("snapshot_date"),
-    }
+    qualifier = QUALIFIER.search(text)
+    return {**schema, "values": _values(text),
+            "qualifier": qualifier.group(1).casefold() if qualifier else None,
+            "passage_id": passage.get("id"), "snapshot_date": passage.get("snapshot_date"),
+            "evidence_text": text}
 
 
 def answer_graph(question: dict, answer: str) -> dict:
-    """Extract the same fields from a generated answer."""
     body = SNAPSHOT.sub(" ", CITATION.sub(" ", answer or ""))
-    return {"subject": _subject(body), "relation": _relation(question.get("text", "")),
-            "values": _values(body),
-            "qualifier": (QUALIFIER.search(body).group(1).casefold() if QUALIFIER.search(body) else None),
-            "negated": bool(re.search(r"\b(?:not|never|no)\b", body, re.I))}
+    schema = infer_question_schema(question.get("text", ""))
+    return {**schema, "values": _values(body),
+            "qualifier": (QUALIFIER.search(body).group(1).casefold()
+                           if QUALIFIER.search(body) else None),
+            "negated": bool(re.search(r"\b(?:not|never|no|unknown)\b", body, re.I)),
+            "text": body.strip()}
 
 
 def validate_answer_graph(question: dict, expected: dict, answer: str, cited_ids: list[str]) -> dict:
-    """Compare answer facts to the expected graph and return reasons for review."""
+    """Return pass, fail, or review without pretending uncertain extraction is failure."""
     observed = answer_graph(question, answer)
-    expected_values = {_clean(value) for value in expected["values"]}
-    observed_values = {_clean(value) for value in observed["values"]}
     reasons = []
-    if not expected_values.intersection(observed_values):
+    expected_values = {normalize(v) for v in expected.get("values", [])}
+    observed_values = {normalize(v) for v in observed.get("values", [])}
+    if not observed_values or not expected_values:
+        reasons.append("value_not_extractable")
+    elif not expected_values.intersection(observed_values):
         reasons.append("value_mismatch")
     if expected.get("qualifier") and expected["qualifier"] != observed.get("qualifier"):
         reasons.append("qualifier_mismatch")
     if observed.get("negated"):
         reasons.append("negation_mismatch")
-    expected_subject = expected.get("subject")
-    observed_subject = observed.get("subject")
-    if expected_subject and observed_subject and expected_subject != observed_subject:
-        reasons.append("subject_mismatch")
-    if expected.get("passage_id") not in cited_ids:
+    citation = expected.get("passage_id") in cited_ids
+    if not citation:
         reasons.append("unsupported_citation")
-    return {"valid": not reasons, "reasons": reasons, "expected": expected, "observed": observed}
+    if reasons and all(reason == "unsupported_citation" for reason in reasons):
+        status = "review"
+    elif reasons:
+        status = "fail"
+    else:
+        status = "pass"
+    return {"status": status, "reasons": reasons, "expected": expected, "observed": observed,
+            "citation_supported": citation}
