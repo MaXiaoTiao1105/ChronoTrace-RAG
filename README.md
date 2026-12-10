@@ -1,183 +1,129 @@
 # ChronoTrace-RAG
 
-A small, document-scoped RAG replay tool. The first implementation runs a healthy
-query, reproduces an old-index failure, diagnoses it from recorded evidence, and
-restores the newer index for a new query. Core code lives in `src/rag_diag/`.
+ChronoTrace-RAG 是一个可复现的 RAG 故障回放与诊断工具。它记录文档版本、索引版本、检索候选、最终上下文、提示词、模型、回答、引用和诊断结果，然后重放“旧答案为什么再次出现”的过程。
 
-## Requirements
+项目围绕课程大作业题目二展开。系统目前可以区分三类故障。
 
-- Python 3.11+, CUDA-enabled PyTorch, Transformers and PyArrow.
-- A local `BAAI/bge-small-en-v1.5` snapshot and an instruction model supported by
-  Transformers. A 24GB GPU is recommended for a 7B BF16 model with short contexts.
-- The HoH-QAs Parquet and its `manifest.json` containing a `sha256` checksum and
-  dataset revision, stored outside Git. Never place reference answers in the
-  operational database.
+- **索引过时**。新版段落没有进入当前索引。
+- **上下文丢失**。新版段落已经进入候选，但最终没有交给模型。
+- **生成冲突**。新版段落已经交给模型，回答仍沿用了旧事实。
 
-Install using your existing CUDA environment:
+## 代码结构
 
-```sh
-python -m pip install -e .
+生产代码统一放在 `src/rag_diag/` 下。`src` 是 Python 项目的标准源码目录，保留它可以让可执行入口、包代码和本地实验目录保持清晰分开。
+
+- `diagnosis/` 保存规则诊断和事实图检查。
+- `faults/` 保存三类故障的可复现注入、修复和回退。
+- `retrieval/` 保存全矩阵和分块 top-k 检索。
+- `generation/` 保存模型调用、提示词和引用处理。
+- `trace/` 保存回放和检索实验记录。
+- `storage/` 保存 SQLite 证据记录。
+- `cli.py` 是统一命令行入口。
+
+`local/` 用于模型、数据、SQLite、实验脚本和运行结果，不提交到公共仓库。
+
+## 当前方法
+
+### 分阶段证据诊断
+
+每次请求会保存四类关键证据。
+
+```text
+索引中有哪些段落
+→ 检索返回了哪些候选
+→ 最终上下文包含哪些段落
+→ 模型给出了什么回答
 ```
 
-## Minimal loop
+诊断程序按照这个顺序定位最早出错的阶段。如果某个阶段记录缺失，结果会是 `insufficient_evidence`，程序不会根据最终答案猜测原因。
 
-Prepare a few document groups. This creates separate operational sample and gold
-reference files. The documented SEC tournament example is prioritized; remaining
-documents are sampled with a fixed seed. A stable control question is derived from
-the SEC evidence when both snapshots support it.
+### 事实图验收
 
-```sh
-chronotrace prepare \
-  --raw data/raw/hoh-qas/hoh_qas_240601_241201.parquet \
-  --output local/sample --count 3 --seed 42
+事实图是一个小型、带类型的有向事实结构。它只保留当前问题需要的字段，例如对象、关系、值、范围词、时间和来源。
 
-CUDA_VISIBLE_DEVICES=1 chronotrace demo \
-  --sample local/sample/sample.json \
-  --output local/runs/first-loop \
-  --embedding-model /path/to/bge-small-en-v1.5 \
-  --generation-model /path/to/instruction-model
+```json
+{
+  "subject": "DWIZ-AM studio",
+  "relation": "located_at_floor",
+  "value": "20th Floor",
+  "source": "3698921@2024-09-01"
+}
 ```
 
-Use a free GPU and a new output directory for each run. Commit changes and verify
-that local and GPU checkouts have the same commit before executing. `demo` rejects
-a dirty checkout. It records model-file SHA256s, data provenance, the sample hash,
-seed, software versions, GPU, and commit in a manifest.
+模型仍然用自然语言回答。系统再把回答抽取成同样的结构，并比较对象、关系、值、范围词、否定和引用。检查结果有三种。
 
-The run directory holds exact index manifests, encoded vectors, a SQLite evidence
-database and a readable summary. Each query stores candidate IDs/scores/ranks,
-actual context text, full prompt, model output, citations, timings and token counts.
-Repair records retain the previous index and link to the subsequent rerun.
+- `pass` 表示当前事实和来源一致。
+- `fail` 表示发现明确冲突。
+- `review` 表示抽取或引用证据不足，需要人工复核。
 
-```sh
-chronotrace inspect --database local/runs/first-loop/trace.sqlite3 --id RUN_ID
-chronotrace inspect --database local/runs/first-loop/trace.sqlite3 --id diagnosis-RUN_ID
-```
+事实图目前主要提高错误发现和定位能力。它还没有完全自动改写不合格答案。
 
-## Scope and data
-
-- Retrieval scores a batch against the full GPU matrix by default. Pass
-  `--block-size` to `demo` or `baseline` to stream host-resident document vectors
-  and merge local top-k lists. Both modes filter future snapshots per query and
-  use ascending passage ID for ties.
-- Dates mean **observed snapshot dates**, not verified real-world effective dates.
-  The context chooses the latest eligible snapshot for each document. The old
-  index deliberately lacks the newer snapshot.
-  The prompt treats supplied snapshots as the authoritative archive, with facts
-  continuing until superseded by another supplied snapshot. This is a simulation
-  convention, not a claim about real-world validity between captures.
-- Questions carry a known document ID. Context selection keeps only that document's
-  latest eligible candidate; all retrieval candidates remain recorded. Diagnosis checks its index membership,
-  retrieval candidates and context against the version catalog. This is a small
-  controlled prototype. Its generation check handles a single numeric replacement
-  whose old value occurs in the answer while the supplied passage has the new value.
-- Gold references are only for independent evaluation. The demo and diagnosis
-  read the operational corpus and the recorded request stages.
-- Rollback is a replay using the retained `index-old.json` snapshot; automatic
-  production index switching is outside this version.
-- Source: [HoH-QAs](https://huggingface.co/datasets/russwest404/HoH-QAs),
-  [ACL 2025 paper](https://aclanthology.org/2025.acl-long.301/).
-  HoH contributions use Apache-2.0 where applicable; Wikipedia evidence retains
-  its source terms (typically CC BY-SA 4.0). Preserve attribution and notices when
-  redistributing evidence. Derived controls are marked in the reference file.
-- [BGE model card](https://huggingface.co/BAAI/bge-small-en-v1.5): MIT; embedding
-  uses query instructions, CLS pooling, normalization and FP32 storage.
-
-Raw data, models, evaluation scripts and outputs remain ignored by Git. Remove a
-specific run directory under `local/runs/` to clean its artifacts; keep raw data and
-model snapshots for reuse. No service or background process is started by the CLI.
-
-## Normal RAG baseline
-
-Use a general Instruct model for evidence QA. The development smoke run uses
-[`Qwen/Qwen2.5-3B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct),
-pinned to `aa8e72537993ba99e69dfaafa59ed015b17504d1` (Qwen Research license).
-This fits the available shared GPU without changing the inference architecture.
-The larger installed alternative is
-[`Qwen/Qwen2.5-7B-Instruct`](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct)
-(Apache-2.0), pinned to revision `a09a35458c702b33eeacc393d103063234e8bc28`.
-It uses the existing Transformers client and official chat template; no new
-inference dependency is needed. This is a compatibility-based starting choice,
-not a measured claim that it outperforms the Coder model. Download to an ignored
-local model directory and retain any shared Coder weights.
-
-Freeze the data before model or prompt tuning:
+### 故障回放和修复
 
 ```sh
-chronotrace prepare-benchmark \
-  --raw data/raw/hoh-qas/hoh_qas_240601_241201.parquet \
-  --embedding-model local/models/bge-small-en-v1.5 \
-  --output local/benchmark-v1 --count 200 --stable-count 40 --seed 42
-
-chronotrace baseline \
-  --sample local/benchmark-v1/development/sample.json \
-  --output local/runs/instruct-smoke \
-  --embedding-model local/models/bge-small-en-v1.5 \
-  --generation-model local/models/Qwen2.5-3B-Instruct --limit 10
+PYTHONPATH=src local/venv/bin/python -B -m rag_diag.cli replay-faults \
+  --cases local/tests/dev_fault_cases.json \
+  --generation-model local/models/Qwen2.5-3B-Instruct \
+  --output local/runs/interactive-replay
 ```
 
-The benchmark takes 160 numeric changed-answer and 40 native stable-answer questions
-from distinct documents and stratifies whole documents 80/20: 160 development
-and 40 holdout questions. Sampling checks nonempty questions, snapshot order,
-short answers (at most 60 characters), literal answer support in both evidence
-versions and short evidence (at most 1200 characters and 512 BGE tokens).
-The actual local embedding tokenizer checks both evidence and instructed queries;
-its file checksum is frozen with the split. Changed answers and
-evidence must have identical nonnumeric structure; stable evidence must be
-identical across versions. This excludes obvious duration/start-date rewrites
-and status changes hidden behind unchanged answer strings. These are extractive
-support checks; question relevance and source accuracy still require review.
-The encoder rejects input beyond 512 tokens instead of silently truncating it.
+每个阶段会在终端显示候选、上下文、回答、诊断和请求 ID。运行目录保存 `summary.json`、`fault-labels.json` 和 `trace.sqlite3`。
 
-`split.json` freezes the seed, dataset identity, group membership, counts and
-SHA256 of each sample/reference file. Existing benchmark directories cannot be
-overwritten. `--exclude-doc-id ID` can be repeated for documents rejected during
-pre-evaluation quality review; the exclusion list is saved in `split.json`.
-Each split has separate operational samples and reference files;
-question categories and gold answers appear only in references. Develop using
-only `development/`; leave `holdout/` unopened until the final evaluation.
-This narrow numeric-change subset is not representative of all HoH-QAs.
-The original hand-inspected three-document demo remains separate and is not a
-holdout. Splits define separate retrieval corpora; no cross-split distractors
-are added in this document-scoped baseline.
-
-`baseline` records only normal queries, without injected failures or repair
-actions. `--limit` marks a small smoke run in its manifest and retains the whole
-selected split's retrieval corpus. Omit it only when ready for the complete
-baseline. The same evidence fields as `demo` are persisted, including full
-prompts, context, citations, model fingerprints, token counts and timings.
-References are reserved for separate evaluation. Replay either diagnosis against
-a saved request with `chronotrace diagnose --database PATH --id RUN_ID`. Add
-`--final-only` to use the baseline that checks for missing answers and citation
-problems. The evidence-based rule checks index membership, candidates, and actual
-context in order. When those agree, it compares a single recorded numeric change
-with the answer. Missing stage records produce an `insufficient_evidence` result.
-
-## GPU retrieval experiment
+查询文档版本影响的请求。
 
 ```sh
-CUDA_VISIBLE_DEVICES=0 chronotrace benchmark-retrieval \
-  --sample local/benchmark-v1/development/sample.json \
-  --embedding-model local/models/bge-small-en-v1.5 \
-  --output local/runs/retrieval-budget \
-  --query-batches 8 32 --blocks 256 8192 --stress-rows 64000 240000 \
-  --budget-mib 256 --repeats 30 --k 5
+PYTHONPATH=src python -m rag_diag.cli impact \
+  --database local/runs/dev-fault-pairs-bff67fd/trace.sqlite3 \
+  --doc-id 10056215 --version 2024-07-01
 ```
 
-The experiment saves the GPU-encoded, normalized FP32 document and query vectors.
-The small corpus uses the sampled document snapshots and checks each timed query
-against an independent FP64 CPU reference. Comparisons require identical ranked
-passage IDs and score errors within `1e-6 + 1e-5 * abs(reference)`. Larger
-corpora add seeded, normalized synthetic vectors to measure scaling. A stress
-configuration compares with the full run at the same corpus size and query
-batch, or with the first completed blocked run when the full run exceeds budget.
-Use the real corpus for data quality evaluation.
+单独检查一个回答是否符合事实图。
 
-The 256 MiB limit applies to the PyTorch allocator during retrieval, after the
-encoder is released. The report distinguishes vector storage, the estimated
-FP32 score matrix (`queries × passages × 4` bytes), and measured peak allocated
-and reserved CUDA memory. The benchmark skips configurations whose estimated
-minimum working set exceeds the budget and records any allocator failures.
-End-to-end P95 is measured per query batch from host input to ranked results.
-Throughput counts queries. Transfer, scoring/selection and merge timings use
-CUDA events in separate profiled batches. The `trace.sqlite3` stores individual
-batch times, query offsets, candidates, index hashes, and run configuration.
+```sh
+PYTHONPATH=src python -m rag_diag.cli fact-check \
+  --question "What floor is the DWIZ-AM studio located at in the Citystate Centre?" \
+  --passage local/example-passage.json \
+  --answer "The DWIZ-AM studio is located at the 20th Floor." \
+  --citation 3698921@2024-09-01
+```
+
+## 当前实验结果
+
+实验使用固定的 BGE-small 编码模型、Qwen2.5-3B-Instruct、`k=5` 和确定性生成。
+
+### 开发案例
+
+3 道开发题分别注入三类故障，共 9 次。三类根因诊断都是 3/3，修复、回退和稳定对照检查通过。
+
+### 100 道新题
+
+100 道题来自没有使用过的文档，包含 80 道变化题和 20 道稳定题。正确段落进入上下文 99/100，正确引用 ID 85/100。严格文字匹配为 46/100，这个指标会把“36”和“36 pages”视为不同答案，因此同时保留事实图检查和人工复核。
+
+### 200 道新题
+
+重新排除历史使用过的文档后抽取 200 道开发题，包含 160 道变化题和 40 道稳定题。事实图正常问答检查结果为 124/200 `pass`，76/200 `review` 或 `fail`。范围词、实体名称和异常引用格式仍是主要复核来源。
+
+从其中 40 道变化题做故障回放时，计划 120 次，实际完成 117 次，3 次因候选中没有同时出现新旧段落而无法合理构造故障。
+
+- 原规则识别生成冲突 24/39。
+- 事实图后验检查识别事实冲突 36/39。
+- 重新生成或直接提供新版上下文后，事实图检查通过 25/39。
+
+这说明事实图已经提高了生成错误的发现能力。修复后答案仍需要进一步处理范围词、实体答案、引用归一化和 `Unknown` 输出。
+
+## 评测原则
+
+题目按文档分组，开发集和留出集不共享文档。故障标签只供独立评分程序读取，不进入诊断过程。每次运行记录随机种子、数据版本、模型文件指纹、索引信息、GPU、软件版本和 Git 提交。
+
+答案质量按对象、关系、值、限定词、时间和引用分别检查。遇到证据不足时保留 `review`，不把抽取失败直接当成模型失败。
+
+## 下一步
+
+1. 补齐范围词、实体值和异常引用的事实图抽取。
+2. 将事实图验收接入重新生成后的自动重试。
+3. 对 200 道题按题型统计修复前后答案、引用和复核率。
+4. 打开留出集，完成一次冻结配置下的最终评测。
+
+## 环境和数据
+
+要求 Python 3.11+、CUDA PyTorch、Transformers 和 PyArrow。原始 HoH-QAs 数据、模型权重和运行输出放在 `local/` 或 `data/raw/`，不提交到公共仓库。数据来源为 [HoH-QAs](https://huggingface.co/datasets/russwest404/HoH-QAs)，论文来源为 [ACL 2025](https://aclanthology.org/2025.acl-long.301/)。
