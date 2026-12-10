@@ -13,6 +13,7 @@ from pathlib import Path
 import torch
 
 from rag_diag.diagnosis.root_cause import diagnose, diagnose_output
+from rag_diag.diagnosis.fact_graph import build_fact_graph, validate_answer_graph
 from rag_diag.embedding.encoder import encode
 from rag_diag.generation.client import Generator
 from rag_diag.retrieval.exact import ExactIndex
@@ -126,6 +127,13 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
                         "retrieval_seconds": retrieval_seconds,
                         "generation_seconds": elapsed - retrieval_seconds,
                         "total_seconds": elapsed, "manifest_id": "manifest"}
+            expected = max((p for p in passages if p["doc_id"] == question["doc_id"]
+                            and p["snapshot_date"] <= question["as_of"]),
+                           key=lambda p: p["snapshot_date"])
+            evidence["fact_graph_expected"] = build_fact_graph(question, expected)
+            evidence["fact_check"] = validate_answer_graph(
+                question, evidence["fact_graph_expected"], generated["answer"],
+                generated.get("cited_passage_ids"))
             store.put(rid, "run", evidence, parent)
             diagnosis = diagnose(evidence, store.get("catalog")["passages"])
             store.put(f"diagnosis-{rid}", "diagnosis", diagnosis, rid)

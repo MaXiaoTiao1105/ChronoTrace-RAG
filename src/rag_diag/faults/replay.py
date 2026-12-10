@@ -12,6 +12,7 @@ import uuid
 import torch
 
 from rag_diag.diagnosis.root_cause import diagnose, diagnose_output
+from rag_diag.diagnosis.fact_graph import build_fact_graph, validate_answer_graph
 from rag_diag.generation.client import Generator
 from rag_diag.retrieval.exact import ExactIndex
 from rag_diag.retrieval.full_matrix import select_context
@@ -44,7 +45,8 @@ def load(source, sample_path):
 
 
 def record(store, catalog, catalog_id, index, index_id, query, question, generator, k, *,
-           drop_current=False, direct_support=None, stale_reply=None, parent=None):
+           drop_current=False, direct_support=None, stale_reply=None, parent=None,
+           mode="exact-id", repair_attempt=0, repair_reason=None):
     start = time.perf_counter()
     candidates = index.search(query.unsqueeze(0), [question["as_of"]], k).candidates[0]
     context = select_context(candidates, index.passages, question["as_of"], question["doc_id"])
@@ -61,7 +63,7 @@ def record(store, catalog, catalog_id, index, index_id, query, question, generat
     if direct_support is not None:
         context = [direct_support]
     retrieval_seconds = time.perf_counter() - start
-    raw = generator.answer(question, context)
+    raw = generator.answer(question, context, mode=mode)
     torch.cuda.synchronize()
     answer = raw.copy()
     if stale_reply is not None:
@@ -81,8 +83,15 @@ def record(store, catalog, catalog_id, index, index_id, query, question, generat
                 "index_passage_ids": [p["id"] for p in index.passages],
                 "candidates": candidates, "context": context, **answer,
                 "actual_model_answer": raw["answer"], "retrieval_seconds": retrieval_seconds,
-                "total_seconds": time.perf_counter() - start}
+                "total_seconds": time.perf_counter() - start,
+                "repair_attempt": repair_attempt, "repair_reason": repair_reason}
     evidence["generation_seconds"] = evidence["total_seconds"] - retrieval_seconds
+    expected = max((p for p in catalog if p["doc_id"] == question["doc_id"]
+                    and p["snapshot_date"] <= question["as_of"]),
+                   key=lambda p: p["snapshot_date"])
+    evidence["fact_graph_expected"] = build_fact_graph(question, expected)
+    evidence["fact_check"] = validate_answer_graph(
+        question, evidence["fact_graph_expected"], evidence["answer"], evidence.get("cited_passage_ids"))
     store.put(rid, "run", evidence, parent)
     diagnosis = diagnose(evidence, catalog)
     store.put(f"diagnosis-{rid}", "diagnosis", diagnosis, rid)
@@ -90,7 +99,10 @@ def record(store, catalog, catalog_id, index, index_id, query, question, generat
     store.put(f"output-check-{rid}", "diagnosis_output_only", output_rule, rid)
     print("  候选    " + ", ".join(p["id"] for p in candidates), flush=True)
     return {"run_id": rid, "answer": answer["answer"], "context": [p["id"] for p in context],
-            "cause": diagnosis["cause"], "output_rule": output_rule["finding"]}
+            "index_version": index_id,
+            "cause": diagnosis["cause"], "output_rule": output_rule["finding"],
+            "fact_status": evidence["fact_check"]["status"],
+            "fact_reasons": evidence["fact_check"]["reasons"]}
 
 
 def replay_case(store, generator, case):
@@ -121,6 +133,48 @@ def replay_case(store, generator, case):
         print(f"  诊断    {result['cause']}    请求 {result['run_id']}", flush=True)
         return result
 
+    def repair_fault(stage, faulty, *, index, index_id, support=None):
+        """Repair evidence according to the diagnosed stage and retry generation.
+
+        Each attempt is a normal trace record.  If deterministic generation still
+        fails the fact graph after the retry budget, a review record retains all
+        attempt IDs and their evidence for a human decision.
+        """
+        action = f"{qid}-{stage}-fact-repair"
+        store.put(action, "repair", {
+            "action": "fact_graph_repair_and_retry", "fault_stage": stage,
+            "fault_run_id": faulty["run_id"], "reason": faulty.get("fact_reasons", []),
+            "max_retries": 2, "from_index": faulty.get("index_version"),
+            "to_index": index_id, "support_id": support.get("id") if support else None,
+        }, faulty["run_id"])
+        attempts = []
+        parent_id = action
+        # The first retry uses the strict citation prompt; the second allows the
+        # established date citation format, which the validator normalizes.
+        for attempt, prompt_mode in enumerate(("exact-id", "original"), start=1):
+            result = run(f"{stage}_fact_retry_{attempt}",
+                         f"{stage} · 事实图修复重试 {attempt}", index, index_id,
+                         parent=parent_id, mode=prompt_mode,
+                         repair_attempt=attempt,
+                         repair_reason=faulty.get("fact_reasons", []))
+            attempts.append(result)
+            if result["fact_status"] == "pass":
+                store.put(f"{action}-accepted", "repair_acceptance", {
+                    "status": "pass", "attempt": attempt, "run_id": result["run_id"],
+                    "attempts": [x["run_id"] for x in attempts]}, result["run_id"])
+                return result
+            parent_id = result["run_id"]
+            if result["fact_status"] != "fail":
+                break
+        review = {"status": "review", "fault_stage": stage,
+                  "fault_run_id": faulty["run_id"],
+                  "attempts": [x["run_id"] for x in attempts],
+                  "fact_checks": [x["fact_status"] for x in attempts],
+                  "reasons": [x["fact_reasons"] for x in attempts]}
+        store.put(f"{action}-review", "repair_review", review, parent_id)
+        return {"status": "review", "run_id": f"{action}-review",
+                "fact_status": "review", "fact_reasons": review["reasons"]}
+
     run("normal", "正常回答", new, new_id)
     index_fault = run("index_fault", "故障一 · 使用旧索引", old, old_id)
     context_fault = run("context_fault", "故障二 · 丢弃新版段落", new, new_id, drop_current=True)
@@ -130,11 +184,18 @@ def replay_case(store, generator, case):
     labels[context_fault["run_id"]] = "context_omission"
     labels[generation_fault["run_id"]] = "simulated_stale_generation_output"
 
+    # Drive the same closed loop for every injected fault.  Retrieval/context
+    # faults are repaired by restoring the current index or passage; generation
+    # faults keep the repaired context and only regenerate the answer.
+    support = next(p for p in catalog if p["id"] == case["support_id"])
+    repair_fault("index_fault", index_fault, index=new, index_id=new_id, support=support)
+    repair_fault("context_fault", context_fault, index=new, index_id=new_id, support=support)
+    repair_fault("generation_fault", generation_fault, index=new, index_id=new_id, support=support)
+
     action = f"{qid}-repair"
     store.put(action, "repair", {"action": "restore the updated document's index rows",
                                 "document": question["doc_id"], "from_index": old_id,
                                 "to_index": new_id, "rollback_index": old_id}, index_fault["run_id"])
-    support = next(p for p in catalog if p["id"] == case["support_id"])
     if support["id"] != current["id"]:
         raise ValueError(f"Repair passage does not match the applicable version for {qid}")
     run("index_fix_index_fault", "修复旧索引", new, new_id, parent=action)
@@ -181,7 +242,7 @@ def replay_faults(cases_path: Path, model_path: Path, output: Path):
                 experiment, case_labels = replay_case(store, generator, case)
             except ValueError as error:
                 experiment, case_labels = {"skipped": {"reason": str(error)}}, {}
-                print(f"[{case["question_id"]}] skipped: {error}", flush=True)
+                print(f"[{case['question_id']}] skipped: {error}", flush=True)
             summary[case["question_id"]] = experiment
             labels.update(case_labels)
     finally:
