@@ -61,6 +61,15 @@ ChronoTrace-RAG 是一个可复现的 RAG 故障回放与诊断工具。它记�
 执行事实图检查，仍未通过时写入 `repair_review`，其中保留每次运行 ID、检查状态和原因。
 引用验收同时接受完整 passage ID、`[YYYY-MM-DD]` 和 `[doc_id@YYYY-MM-DD]`。
 
+修复控制器位于 `rag_diag.repair`。`plan_repair` 将 `stale_index`、
+`context_omission`、`generation_conflict` 和 `citation_only` 映射到最小动作；
+`build_repair_prompt` 注入开放问题字段、期望事实图、失败原因、证据和引用格式，
+并要求保留范围词、实体、否定、单位和时间。`RepairController` 最多重试两次，
+记录 `repair_plan`、`repair_action`、`attempt`、`retry_reason`、`generation_time`、
+`fact_check` 和全部候选答案，最终写入 `repair_acceptance` 或 `repair_review`。
+可用 `repair-metrics --database <trace.sqlite3>` 聚合定位覆盖率、自动修复通过率、
+重试次数、review 比例、生成耗时和错误修复率。
+
 ### 故障回放和修复
 
 ```sh
@@ -115,6 +124,10 @@ PYTHONPATH=src python -m rag_diag.cli fact-check \
 - 自动修复最多重试两次，117 次修复中 36 次最终 `pass`，81 次进入 `review`；每次重试和失败原因都保存在 `repair_review` 及其子运行记录中。
 
 这说明事实图已经提高了生成错误的发现能力。当前修复闭环能自动接受一部分重生成结果，无法可靠抽取或持续冲突的结果会保留为 `review`。
+
+本分支增加了规划、定向 prompt、边界重试、验收/复核和 SQLite 追踪的纯 CPU 单元测试。
+题目要求的 RTAIComputingNode2 冻结配置重跑（200 道题、40 个变化案例、117 次故障回放）
+需要在该主机上执行；当前环境没有 Node2 的 CUDA 运行条件，因此不虚构新指标。
 
 ## 评测原则
 

@@ -1,5 +1,7 @@
 """Append-only operational evidence, separate from local gold labels."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 import sqlite3
@@ -26,6 +28,20 @@ class Store:
         if row is None:
             raise KeyError(identifier)
         return json.loads(row[0])
+
+    def records(self, *, kind: str | None = None) -> list[dict]:
+        """Return append-only records for audit and evaluation aggregation."""
+        if kind is None:
+            rows = self.connection.execute(
+                "SELECT id, kind, parent_id, created_at, payload FROM records ORDER BY rowid"
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                "SELECT id, kind, parent_id, created_at, payload FROM records WHERE kind=? ORDER BY rowid",
+                (kind,),
+            ).fetchall()
+        return [{"id": row[0], "kind": row[1], "parent_id": row[2],
+                 "created_at": row[3], "payload": json.loads(row[4])} for row in rows]
 
     def close(self):
         self.connection.close()

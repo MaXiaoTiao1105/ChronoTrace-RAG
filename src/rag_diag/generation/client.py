@@ -4,6 +4,7 @@ import re
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
+from rag_diag.repair.prompt import build_repair_prompt
 
 PROMPT_VERSION = "snapshot-qa-v4"
 
@@ -72,5 +73,30 @@ class Generator:
                 "prompt": prompt, "messages": messages, "prompt_version": prompt_version,
                 "input_tokens": inputs.input_ids.shape[1], "output_tokens": len(generated),
                 "model_type": self.model.config.model_type,
+                "generation_parameters": {"do_sample": False, "max_new_tokens": 96,
+                                          "dtype": "bfloat16", "attention": "eager"}}
+
+    def repair_answer(self, question: dict, context: list[dict], expected_fact_graph: dict,
+                      failure_reason: str | list[str],
+                      citation_formats: list[str] | None = None) -> dict:
+        """Regenerate once from an evidence-directed repair prompt."""
+        messages = build_repair_prompt(question, expected_fact_graph, failure_reason,
+                                       citation_formats, context)
+        prompt = self.tokenizer.apply_chat_template(messages, tokenize=False,
+                                                     add_generation_prompt=True)
+        inputs = self.tokenizer(prompt, add_special_tokens=False, return_tensors="pt").to("cuda")
+        with torch.inference_mode():
+            output = self.model.generate(**inputs, max_new_tokens=96, do_sample=False,
+                                         pad_token_id=self.tokenizer.eos_token_id)
+        generated = output[0, inputs.input_ids.shape[1]:]
+        answer = self.tokenizer.decode(generated, skip_special_tokens=True).strip()
+        citations = re.findall(r"\[([^\[\]]+)\]", answer)
+        known = {p.get("id") for p in context}
+        return {"answer": answer, "citations": citations,
+                "unknown_citations": [c for c in citations if c not in known],
+                "cited_passage_ids": [c for c in citations if c in known],
+                "prompt": prompt, "messages": messages,
+                "prompt_version": "fact-repair-v1", "input_tokens": inputs.input_ids.shape[1],
+                "output_tokens": len(generated), "model_type": self.model.config.model_type,
                 "generation_parameters": {"do_sample": False, "max_new_tokens": 96,
                                           "dtype": "bfloat16", "attention": "eager"}}

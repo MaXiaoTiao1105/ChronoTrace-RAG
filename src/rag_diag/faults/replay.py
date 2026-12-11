@@ -18,6 +18,7 @@ from rag_diag.retrieval.exact import ExactIndex
 from rag_diag.retrieval.full_matrix import select_context
 from rag_diag.storage.database import Store
 from rag_diag.trace.replay import fingerprint
+from rag_diag.repair.controller import plan_repair
 
 
 def digest(path):
@@ -63,7 +64,15 @@ def record(store, catalog, catalog_id, index, index_id, query, question, generat
     if direct_support is not None:
         context = [direct_support]
     retrieval_seconds = time.perf_counter() - start
-    raw = generator.answer(question, context, mode=mode)
+    expected = max((p for p in catalog if p["doc_id"] == question["doc_id"]
+                    and p["snapshot_date"] <= question["as_of"]),
+                   key=lambda p: p["snapshot_date"])
+    if repair_reason is None:
+        raw = generator.answer(question, context, mode=mode)
+    else:
+        raw = generator.repair_answer(
+            question, context, build_fact_graph(question, expected), repair_reason,
+            ["[2024-09-01]", "[doc_id@date]", "[full passage ID]"])
     torch.cuda.synchronize()
     answer = raw.copy()
     if stale_reply is not None:
@@ -84,11 +93,10 @@ def record(store, catalog, catalog_id, index, index_id, query, question, generat
                 "candidates": candidates, "context": context, **answer,
                 "actual_model_answer": raw["answer"], "retrieval_seconds": retrieval_seconds,
                 "total_seconds": time.perf_counter() - start,
-                "repair_attempt": repair_attempt, "repair_reason": repair_reason}
+                "repair_attempt": repair_attempt, "attempt": repair_attempt,
+                "repair_reason": repair_reason, "retry_reason": repair_reason}
     evidence["generation_seconds"] = evidence["total_seconds"] - retrieval_seconds
-    expected = max((p for p in catalog if p["doc_id"] == question["doc_id"]
-                    and p["snapshot_date"] <= question["as_of"]),
-                   key=lambda p: p["snapshot_date"])
+    evidence["generation_time"] = evidence["generation_seconds"]
     evidence["fact_graph_expected"] = build_fact_graph(question, expected)
     evidence["fact_check"] = validate_answer_graph(
         question, evidence["fact_graph_expected"], evidence["answer"], evidence.get("cited_passage_ids"))
@@ -140,10 +148,15 @@ def replay_case(store, generator, case):
         fails the fact graph after the retry budget, a review record retains all
         attempt IDs and their evidence for a human decision.
         """
+        cause = {"index_fault": "stale_index", "context_fault": "context_omission",
+                 "generation_fault": "generation_conflict"}.get(stage, stage)
+        plan = plan_repair(cause, evidence={"fault_run_id": faulty["run_id"]})
         action = f"{qid}-{stage}-fact-repair"
         store.put(action, "repair", {
+            "repair_plan": plan, "repair_action": plan["action"],
             "action": "fact_graph_repair_and_retry", "fault_stage": stage,
             "fault_run_id": faulty["run_id"], "reason": faulty.get("fact_reasons", []),
+            "retry_reason": faulty.get("fact_reasons", []),
             "max_retries": 2, "from_index": faulty.get("index_version"),
             "to_index": index_id, "support_id": support.get("id") if support else None,
         }, faulty["run_id"])

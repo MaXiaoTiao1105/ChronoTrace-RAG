@@ -62,8 +62,18 @@ def main():
     score = commands.add_parser("score-answer", help="Compare a short answer with its reference")
     for field in ("question", "answer", "reference"):
         score.add_argument("--" + field, required=True)
+    metrics = commands.add_parser("repair-metrics", help="Aggregate repair evidence from SQLite")
+    metrics.add_argument("--database", type=Path, required=True)
     args = parser.parse_args()
-    if args.command == "score-answer":
+    if args.command == "repair-metrics":
+        from rag_diag.evaluation.repair_metrics import summarize_repair_records
+        from rag_diag.storage.database import Store
+        store = Store(args.database, read_only=True)
+        try:
+            result = summarize_repair_records(store.records())
+        finally:
+            store.close()
+    elif args.command == "score-answer":
         from rag_diag.evaluation.answers import score_answer
         result = {"match": score_answer(args.question, args.answer, args.reference)}
     elif args.command == "prepare":
