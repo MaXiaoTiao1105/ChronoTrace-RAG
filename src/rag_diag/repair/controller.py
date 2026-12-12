@@ -6,7 +6,7 @@ import time
 import uuid
 from typing import Callable
 
-from rag_diag.diagnosis.fact_graph import validate_answer_graph
+from rag_diag.diagnosis.fact_graph import validate_answer_graph, answer_graph, _citation_matches
 from rag_diag.repair.prompt import build_repair_prompt
 
 MAX_RETRIES = 2
@@ -96,6 +96,11 @@ class RepairController:
                     start = time.perf_counter()
                     generated = self.generate(q, context, prompt, "repair")
                     generation_time = time.perf_counter() - start
+                # Recompute citation metadata after deterministic edits as well as generation.
+                citations = answer_graph(q, generated.get("answer", ""))["citations"]
+                generated.update(citations=citations,
+                                 unknown_citations=[c for c in citations if not _citation_matches(c, expected)],
+                                 cited_passage_ids=[expected["passage_id"]] if any(_citation_matches(c, expected) for c in citations) else [])
                 state.update(generated)
                 check = validate_answer_graph(q, expected, state.get("answer", ""))
                 record = {**decision, **generated, "question": q, "context": context,

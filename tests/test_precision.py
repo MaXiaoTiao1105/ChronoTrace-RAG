@@ -34,6 +34,8 @@ class PrecisionTest(unittest.TestCase):
             self.assertEqual(result["final_status"], "pass")
             self.assertEqual(result["attempts"][0]["repair_action"], "repair_citation")
             self.assertEqual(result["attempts"][0]["generation_time"], 0)
+            self.assertEqual(result["unknown_citations"], [])
+            self.assertEqual(result["cited_passage_ids"], [self.p["id"]])
             self.assertEqual(len(store.records(kind="repair_acceptance")), 1)
             store.close()
 
