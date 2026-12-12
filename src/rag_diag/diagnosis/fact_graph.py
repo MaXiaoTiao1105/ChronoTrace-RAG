@@ -78,12 +78,18 @@ def quantity_span(question: dict, text: str) -> str | None:
     This uses words supplied by the question, never a question-ID or gold answer.
     Ambiguous matches deliberately retain the full evidence graph.
     """
-    noun = re.match(r"how many\s+([a-z][a-z-]*)\b", normalize(question.get("text", "")))
+    noun = re.match(r"how many\s+(.+?)\s+(?:does|did|do|are|is|were|was|have|has|had|can|will)\b", normalize(question.get("text", "")))
     if not noun:
         return None
+    # Counted object is the full noun phrase, not an adjective, model prefix or entity.
+    phrase = noun[1]
+    head = phrase.split()[-1]
+    if not head.endswith("s"):
+        return None
+    object_pattern = "(?:" + re.escape(phrase) + "|" + re.escape(head) + ")"
     value = r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?%?"
     scope = r"(?:(?:at least|at most|more than|less than|over|under|between|about|approximately)\s+)?"
-    pattern = scope + value + r"(?:\s*(?:[-–—]|to|and)\s*" + value + r")?(?:\s+(?:million|billion|thousand))?\s+" + re.escape(noun[1]) + r"\b"
+    pattern = scope + value + r"(?:\s*(?:[-–—]|to|and)\s*" + value + r")?(?:\s+(?:million|billion|thousand))?\s+" + object_pattern + r"\b"
     matches = list(re.finditer(pattern, text, re.I))
     return matches[0].group() if len(matches) == 1 else None
 

@@ -54,3 +54,14 @@ class PrecisionTest(unittest.TestCase):
         graph = build_fact_graph(self.q, dict(self.p, text="8.31 million interns joined."))
         self.assertNotEqual(validate_answer_graph(self.q, graph, "8.31 interns [2024-09-01]")["status"], "pass")
         self.assertNotEqual(validate_answer_graph(self.q, graph, "[2024-09-01]")["status"], "pass")
+
+    def test_model_prefix_is_not_a_counted_object(self):
+        question = dict(self.q, text="How many Bv 206S units are in service with Sweden?")
+        graph = build_fact_graph(question, dict(self.p, text="Germany (379 Bv 206D/S), Italy (158 units), Sweden (93 units)."))
+        self.assertNotIn("answer_span", graph)
+        self.assertNotEqual(validate_answer_graph(question, graph, "379 Bv [2024-09-01]")["status"], "pass")
+
+    def test_counted_noun_phrase_is_preserved(self):
+        question = dict(self.q, text="How many cloud data centers does Acronis have?")
+        graph = build_fact_graph(question, dict(self.p, text="Acronis has 55 cloud data centers worldwide."))
+        self.assertEqual(graph["answer_text"], "55 cloud data centers")
