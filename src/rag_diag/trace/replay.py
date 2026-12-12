@@ -145,7 +145,11 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
             return rid
 
         for qi in range(len(questions)):
-            run(qi, "new")
+            rid = run(qi, "new")
+            from rag_diag.repair.runtime import repair_run
+            result = repair_run(store, rid, passages, generator)
+            summaries[-1].update(final_status=result["final_status"],
+                                 retries=len(result["attempts"]), final_answer=result.get("answer"))
         if baseline_only:
             summary = {"output": str(output), "git_commit": commit, "mode": "baseline",
                        "split": sample.get("split", "legacy-demo"), "runs": summaries}

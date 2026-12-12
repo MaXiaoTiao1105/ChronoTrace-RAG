@@ -67,13 +67,14 @@ class RepairControllerTest(unittest.TestCase):
         def generate(question, context, prompt, mode):
             return {"answer": "Unknown", "cited_passage_ids": []}
 
+        self.expected.pop("answer_span", None)
         result = RepairController(store, generate, lambda plan, request: {}).run({
             "run_id": "run-2", "question": self.question, "expected_fact_graph": self.expected,
             "answer": "There are 10 teams. [league@2024-09-01]",
             "context": [self.passage], "candidates": [self.passage],
             "diagnosis": {"cause": "generation_conflict"}})
         self.assertEqual(result["final_status"], "review")
-        self.assertEqual(len(result["attempts"]), 2)
+        self.assertEqual(len(result["attempts"]), 1)
         self.assertIn("repair_review", [record[1] for record in store.records])
 
 

@@ -14,6 +14,7 @@ def build_repair_prompt(
     failure_reason: str | list[str],
     citation_formats: list[str] | tuple[str, ...] | None = None,
     context: list[dict] | None = None,
+    previous_answer: str = "",
 ) -> list[dict]:
     """Build an open-field repair prompt from recorded evidence.
 
@@ -32,17 +33,22 @@ def build_repair_prompt(
             "text": passage.get("text", ""),
         })
     payload = {
-        "question": question,
+        "question": {k: question[k] for k in ("text", "as_of", "doc_id") if k in question},
+        "previous_answer": previous_answer,
         "expected_fact_graph": expected_fact_graph,
         "failure_reason": reasons,
         "available_citation_formats": formats,
         "evidence": material,
     }
     instruction = (
+        "In this archive, facts persist until superseded. Use the latest supplied snapshot "
+        "at or before the question date, including a snapshot earlier than that date. "
         "Repair the answer using only the supplied evidence and expected fact graph. "
         "Return one brief direct answer and a supporting citation. Preserve every "
         "required scope word (such as at least, at most, more than, less than, over, "
         "under, or between), the entity answer, negation, units, and time information. "
+        "Copy required graph values and their qualifiers exactly, including required time fields. "
+        "Change only the fields named in failure_reason; preserve already supported facts. "
         "Do not add outside facts, repeat retrieval, or discuss the repair. A citation "
         "may use [2024-09-01], [doc_id@date], or the complete passage ID exactly. "
         "If the graph cannot be supported by the evidence, answer Unknown.\n\n"

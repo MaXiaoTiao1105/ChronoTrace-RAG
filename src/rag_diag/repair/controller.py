@@ -1,10 +1,10 @@
-"""Small, auditable controller for fact-graph repair and bounded retries."""
-
+"""Evidence-directed repairs, at most two attempts, with append-only audit records."""
 from __future__ import annotations
 
+import re
 import time
 import uuid
-from typing import Any, Callable
+from typing import Callable
 
 from rag_diag.diagnosis.fact_graph import validate_answer_graph
 from rag_diag.repair.prompt import build_repair_prompt
@@ -12,124 +12,108 @@ from rag_diag.repair.prompt import build_repair_prompt
 MAX_RETRIES = 2
 
 
-def plan_repair(cause: str, *, evidence: dict | None = None) -> dict:
-    """Choose the smallest action that can address a diagnosed cause."""
-    actions = {
-        "stale_index": "switch_to_new_index",
-        "context_omission": "restore_expected_context",
-        "generation_conflict": "regenerate_answer",
-        "citation_only": "repair_citation",
-    }
-    action = actions.get(cause)
-    if action is None:
-        return {"cause": cause, "action": "review", "retryable": False,
-                "reason": "No deterministic repair is supported by the evidence.",
-                "evidence": evidence or {}}
-    return {"cause": cause, "action": action, "retryable": True,
-            "fast_path": cause == "citation_only", "evidence": evidence or {}}
-
-
-def _failure_reasons(check: dict) -> list[str]:
-    reasons = check.get("reasons") or []
-    return [str(reason) for reason in reasons] or ["fact_check_failed"]
+def plan_repair(cause: str, *, evidence=None) -> dict:
+    actions = {"stale_index": "switch_to_new_index",
+               "context_omission": "restore_expected_context",
+               "generation_conflict": "regenerate_answer",
+               "citation_only": "repair_citation",
+               "extractive": "extract_answer_span"}
+    action = actions.get(cause, "review")
+    return {"cause": cause, "action": action, "retryable": action != "review",
+            "fast_path": cause in {"citation_only", "extractive"}, "evidence": evidence or []}
 
 
 class RepairController:
-    """Run repair attempts while keeping every decision in the supplied Store.
+    """Callbacks apply operational actions and generate from the supplied messages.
 
-    ``generate`` receives ``(question, context, prompt, mode)`` and may return a
-    normal Generator result dictionary. ``apply_action`` receives a plan and the
-    current request and returns updated ``context``, ``candidates`` and optional
-    index metadata. Both callbacks are intentionally small to keep retrieval and
-    model implementations independent from the controller.
+    Requests must include the question, expected graph and operational diagnosis.
+    Generation conflicts preserve context; citation fixes never call either callback.
     """
-
     def __init__(self, store, generate: Callable, apply_action: Callable | None = None,
-                 *, max_retries: int = MAX_RETRIES):
-        if max_retries < 0:
-            raise ValueError("max_retries must be non-negative")
-        self.store = store
-        self.generate = generate
-        self.apply_action = apply_action or (lambda plan, request: request)
-        self.max_retries = min(max_retries, MAX_RETRIES)
+                 *, max_retries=MAX_RETRIES):
+        if not 0 <= max_retries <= MAX_RETRIES:
+            raise ValueError("max_retries must be between zero and two")
+        self.store, self.generate, self.apply_action = store, generate, apply_action
+        self.max_retries = max_retries
 
     def run(self, request: dict) -> dict:
-        """Repair a request after an initial fact check and return its final record."""
-        request = dict(request)
-        root_id = request.get("run_id") or uuid.uuid4().hex
-        question = request["question"]
-        expected = request["expected_fact_graph"]
-        answer = request.get("answer", "")
-        check = request.get("fact_check") or validate_answer_graph(
-            question, expected, answer, request.get("cited_passage_ids"))
-        request["fact_check"] = check
-        candidates = list(request.get("candidates") or [])
-        context = list(request.get("context") or [])
-        attempts: list[dict] = []
-        all_answers = [{"attempt": 0, "answer": answer, "fact_check": check}]
-        status = check.get("status", "review")
-
-        if status == "pass":
-            self.store.put(f"repair-acceptance-{root_id}", "repair_acceptance", {
-                "run_id": root_id, "attempt": 0, "fact_check": check,
-                "final_status": "pass"}, root_id)
-            return {**request, "run_id": root_id, "attempts": attempts,
-                    "all_answers": all_answers, "final_status": "pass"}
-
-        cause = request.get("diagnosis", {}).get("cause") or self._cause_from_check(check)
-        for attempt in range(1, self.max_retries + 1):
-            plan = plan_repair(cause, evidence=request.get("diagnosis", {}).get("evidence"))
-            retry_reason = {"cause": cause, "reasons": _failure_reasons(check)}
-            action_record = {"repair_plan": plan, "repair_action": plan["action"],
-                             "attempt": attempt, "retry_reason": retry_reason}
-            self.store.put(f"repair-plan-{root_id}-{attempt}", "repair_plan",
-                           action_record, root_id)
-            if not plan["retryable"]:
-                break
-            updated = self.apply_action(plan, {**request, "context": context,
-                                               "candidates": candidates, "attempt": attempt})
-            updated = updated or {}
-            context = list(updated.get("context", context))
-            candidates = list(updated.get("candidates", candidates))
-            prompt = build_repair_prompt(question, expected, _failure_reasons(check),
-                                         updated.get("citation_formats"), context)
-            mode = "citation-only" if plan.get("fast_path") else "repair"
-            started = time.perf_counter()
-            generated = self.generate(question, context, prompt, mode)
-            generation_time = time.perf_counter() - started
-            generated = dict(generated or {})
-            answer = generated.get("answer", "")
-            check = validate_answer_graph(question, expected, answer,
-                                          generated.get("cited_passage_ids"))
-            attempt_record = {**action_record, "generation_time": generation_time,
-                              "fact_check": check, "answer": answer,
-                              "prompt": prompt, "candidates": candidates,
-                              "context": context}
-            attempts.append(attempt_record)
-            all_answers.append({"attempt": attempt, "answer": answer,
-                                "fact_check": check})
-            child_id = f"repair-attempt-{root_id}-{attempt}"
-            self.store.put(child_id, "repair_attempt", attempt_record, root_id)
-            if check.get("status") == "pass":
-                self.store.put(f"repair-acceptance-{root_id}", "repair_acceptance", {
-                    "run_id": root_id, "attempt": attempt, "fact_check": check,
-                    "final_status": "pass", "all_answers": all_answers}, root_id)
-                status = "pass"
-                break
-            cause = request.get("diagnosis", {}).get("cause") or self._cause_from_check(check)
+        state = dict(request)
+        root = state.get("run_id") or uuid.uuid4().hex
+        q, expected = state["question"], state["expected_fact_graph"]
+        state["run_id"] = root
+        check = validate_answer_graph(q, expected, state.get("answer", ""))
+        attempts, answers = [], []
+        # Retain the input even if the caller did not persist a run record.
+        self.store.put(f"repair-input-{root}", "repair_input", state, root)
+        answers.append({"attempt": 0, "answer": state.get("answer", ""), "fact_check": check})
+        structural = state.get("diagnosis", {}).get("cause")
+        status = "review"
+        grounded = any(p.get("id") == expected.get("passage_id") and p.get("text") == expected.get("evidence_text") for p in state.get("context", []))
+        if grounded and check["status"] == "pass" and structural in {None, "no_version_fault_detected", "generation_conflict"}:
+            status = "pass"
         else:
-            status = "review"
-
-        if status != "pass":
-            status = "review"
-            self.store.put(f"repair-review-{root_id}", "repair_review", {
-                "run_id": root_id, "attempts": attempts, "all_answers": all_answers,
-                "final_status": status, "last_fact_check": check}, root_id)
-        return {**request, "run_id": root_id, "answer": answer, "context": context,
-                "candidates": candidates, "fact_check": check, "attempts": attempts,
-                "all_answers": all_answers, "final_status": status}
-
-    @staticmethod
-    def _cause_from_check(check: dict) -> str:
-        reasons = set(check.get("reasons") or [])
-        return "citation_only" if reasons == {"unsupported_citation"} else "review"
+            for attempt in range(1, self.max_retries + 1):
+                reasons = check["reasons"]
+                if structural in {"stale_index", "context_omission", "insufficient_evidence", "retrieval_miss"}:
+                    cause = structural
+                elif reasons == ["unsupported_citation"]:
+                    cause = "citation_only"
+                elif check["status"] == "review":
+                    # Only explicit, uniquely anchored spans can be rendered without a model.
+                    cause = "extractive" if expected.get("answer_span") else "insufficient_evidence"
+                else:
+                    cause = "extractive" if attempt > 1 and expected.get("answer_span") else "generation_conflict"
+                plan = plan_repair(cause, evidence=state.get("diagnosis", {}).get("evidence"))
+                decision = {"repair_plan": plan, "repair_action": plan["action"],
+                            "attempt": attempt, "retry_reason": reasons}
+                self.store.put(f"repair-plan-{root}-{attempt}", "repair_plan", decision, root)
+                if not plan["retryable"]:
+                    break
+                if cause in {"stale_index", "context_omission"}:
+                    if self.apply_action is None:
+                        break
+                    state.update(self.apply_action(plan, state))
+                    structural = "no_version_fault_detected"
+                context = state.get("context") or []
+                supporting = [p for p in context if p.get("id") == expected.get("passage_id")
+                              and p.get("text") == expected.get("evidence_text")]
+                if not supporting:
+                    break
+                prompt, generation_time = None, 0.0
+                if cause == "citation_only":
+                    body = re.sub(r"\[[^\[\]]+\]", "", state["answer"]).strip()
+                    generated = {"answer": f'{body} [{expected["passage_id"]}]',
+                                 "prompt_version": "citation-normalization-v1"}
+                elif cause == "extractive":
+                    span = expected["answer_span"]
+                    if expected["evidence_text"][span["start"]:span["end"]] != span["text"]:
+                        break
+                    generated = {"answer": f'{span["text"]} [{expected["passage_id"]}]',
+                                 "source_span": span, "prompt_version": "evidence-span-v1"}
+                else:
+                    prompt = build_repair_prompt(q, expected, reasons, context=context,
+                                                 previous_answer=state.get("answer", ""))
+                    start = time.perf_counter()
+                    generated = self.generate(q, context, prompt, "repair")
+                    generation_time = time.perf_counter() - start
+                state.update(generated)
+                check = validate_answer_graph(q, expected, state.get("answer", ""))
+                record = {**decision, **generated, "question": q, "context": context,
+                          "index_version": state.get("index_version"),
+                          "index_passage_ids": state.get("index_passage_ids"),
+                          "candidates": state.get("candidates", []), "prompt_messages": prompt,
+                          "generation_time": generation_time, "fact_check": check}
+                self.store.put(f"repair-attempt-{root}-{attempt}", "repair_attempt", record, root)
+                attempts.append(record)
+                answers.append({"attempt": attempt, "answer": state["answer"], "fact_check": check})
+                if check["status"] == "pass":
+                    status = "pass"
+                    break
+                # Identical deterministic output cannot improve on a second identical call.
+                if len(answers) > 2 and answers[-1]["answer"] == answers[-2]["answer"]:
+                    break
+        result = {**state, "fact_check": check, "attempts": attempts,
+                  "all_answers": answers, "final_status": status}
+        self.store.put(f"repair-final-{root}",
+                       "repair_acceptance" if status == "pass" else "repair_review", result, root)
+        return result

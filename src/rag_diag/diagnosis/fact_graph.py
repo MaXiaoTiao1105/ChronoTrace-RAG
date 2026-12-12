@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
-VALUE = re.compile(r"(?<![\w.])(?:\d+(?:,\d{3})*(?:\.\d+)?(?:st|nd|rd|th)?%?)(?!\w|\.\d)", re.I)
-QUALIFIER = re.compile(r"\b(at least|at most|more than|less than|over|under|between)\b", re.I)
+VALUE = re.compile(r"(?<![\w.])(?:[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:st|nd|rd|th)?%?)(?!\w|\.\d)", re.I)
+QUALIFIER = re.compile(r"\b(at least|at most|more than|less than|over|under|between|about|approximately)\b", re.I)
 CITATION = re.compile(r"\[([^\[\]]+)\]")
 SNAPSHOT = re.compile(r"\bSnapshot:\s*(\d{4}-\d{2}-\d{2})\b\.?", re.I)
 DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
@@ -69,12 +69,33 @@ def _graph_base(question: dict, text: str) -> dict:
     schema = infer_question_schema(question.get("text", ""))
     qualifier = QUALIFIER.search(text or "")
     dates = DATE.findall(text or "")
-    return {**schema, "values": _values(text), "entities": _entities(text, question), "qualifier": qualifier.group(1).casefold() if qualifier else None, "unit": _unit(text), "time": dates[-1] if dates else None, "negated": bool(re.search(r"\b(?:not|never|no|unknown)\b", text or "", re.I))}
+    return {**schema, "values": _values(text), "entities": _entities(text, question), "qualifier": qualifier.group(1).casefold() if qualifier else None, "unit": _unit(text), "scale": re.findall(r"\b(?:million|billion|thousand)\b", normalize(text)), "time": dates[-1] if dates else None, "negated": bool(re.search(r"\b(?:not|never|no|unknown)\b", text or "", re.I))}
+
+
+def quantity_span(question: dict, text: str) -> str | None:
+    """Select a unique quantity attached to the noun asked for, preserving scope.
+
+    This uses words supplied by the question, never a question-ID or gold answer.
+    Ambiguous matches deliberately retain the full evidence graph.
+    """
+    noun = re.match(r"how many\s+([a-z][a-z-]*)\b", normalize(question.get("text", "")))
+    if not noun:
+        return None
+    value = r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?%?"
+    scope = r"(?:(?:at least|at most|more than|less than|over|under|between|about|approximately)\s+)?"
+    pattern = scope + value + r"(?:\s*(?:[-–—]|to|and)\s*" + value + r")?(?:\s+(?:million|billion|thousand))?\s+" + re.escape(noun[1]) + r"\b"
+    matches = list(re.finditer(pattern, text, re.I))
+    return matches[0].group() if len(matches) == 1 else None
 
 
 def build_fact_graph(question: dict, passage: dict) -> dict:
     """Build the expected graph from the applicable evidence passage."""
-    graph = _graph_base(question, passage.get("text", ""))
+    text = passage.get("text", "")
+    span = quantity_span(question, text)
+    graph = _graph_base(question, span or text)
+    if span:
+        graph.update(answer_text=span, answer_span={"text": span, "start": text.index(span),
+                                                  "end": text.index(span) + len(span)})
     graph.update({"passage_id": passage.get("id"), "doc_id": passage.get("doc_id"),
                   "snapshot_date": passage.get("snapshot_date"), "source": passage.get("id")})
     graph.update(passage.get("fact_graph") or {})
@@ -105,18 +126,26 @@ def validate_answer_graph(question: dict, expected: dict, answer: str, cited_ids
     observed_values = {normalize(v) for v in observed.get("values", [])}
     if expected_values:
         if not observed_values: reasons.append("value_not_extractable")
-        elif (len(expected_values) > 1 and expected_values != observed_values) or not expected_values.issubset(observed_values): reasons.append("value_mismatch")
+        elif expected_values != observed_values: reasons.append("value_mismatch")
     elif expected.get("answer_type") in {"person_or_organization", "place", "multi_value"}:
         expected_entities = {normalize(v) for v in expected.get("entities", []) if len(normalize(v)) >= 3}
         observed_entities = {normalize(v) for v in observed.get("entities", []) if len(normalize(v)) >= 3}
         if expected_entities and not expected_entities.intersection(observed_entities): reasons.append("entity_mismatch")
         elif not expected_entities or not observed_entities: reasons.append("entity_not_extractable")
+    if expected.get("scale", []) != observed.get("scale", []): reasons.append("scale_mismatch")
     if expected.get("qualifier") and expected["qualifier"] != observed.get("qualifier"): reasons.append("qualifier_mismatch")
     if expected.get("unit") and expected["unit"] != observed.get("unit"): reasons.append("unit_mismatch")
     if expected.get("negated") != observed.get("negated") and expected.get("negated") is not None: reasons.append("negation_mismatch")
     citations = list(cited_ids or []) + observed.get("citations", [])
     citation = any(_citation_matches(c, expected) for c in citations)
     if not citation: reasons.append("unsupported_citation")
+    # Empty, abstained or untyped nonnumeric answers cannot pass on a citation alone.
+    if not observed.get("text") or re.match(r"^unknown\b", normalize(observed.get("text", ""))):
+        reasons.append("answer_not_extractable")
+    if not expected_values and expected.get("answer_type") not in {"person_or_organization", "place", "multi_value"}:
+        reasons.append("answer_not_extractable")
+    if expected.get("time") and expected["time"] != observed.get("time"):
+        reasons.append("time_mismatch")
     if not reasons: status = "pass"
     elif all(reason == "unsupported_citation" for reason in reasons) or any("not_extractable" in reason for reason in reasons): status = "review"
     else: status = "fail"

@@ -144,3 +144,15 @@ PYTHONPATH=src python -m rag_diag.cli fact-check \
 ## 环境和数据
 
 要求 Python 3.11+、CUDA PyTorch、Transformers 和 PyArrow。原始 HoH-QAs 数据、模型权重和运行输出放在 `local/` 或 `data/raw/`，不提交到公共仓库。数据来源为 [HoH-QAs](https://huggingface.co/datasets/russwest404/HoH-QAs)，论文来源为 [ACL 2025](https://aclanthology.org/2025.acl-long.301/)。
+
+## 精准修复控制器
+
+正常问答和故障回放统一调用 `repair.runtime.repair_run`，按记录的诊断选择动作，
+不读取故障注入阶段名或 support ID 来决定修复。旧索引只切换并检索一次，
+上下文丢段从已记录候选恢复，生成冲突保留上下文，引用错误直接规范化，不调用模型。
+每个请求最多两次修复，输入、计划、执行、候选答案和最终状态均写入 SQLite。
+
+数量题可由问题中的数量对象在新版段落中定位唯一答案片段（含字符偏移），
+保留范围词及数量级；歧义时保留完整图并复核。只对有唯一证据片段的情况提供
+抽取式兜底，不以整个段落当作答案凑齐全部数字。空答案、数量级冲突和多余数字不能通过。
+修复通过率表示事实图验收通过，错误接受率必须独立评分，不能由通过率推导。

@@ -147,51 +147,20 @@ def replay_case(store, generator, case):
         return result
 
     def repair_fault(stage, faulty, *, index, index_id, support=None):
-        """Repair evidence according to the diagnosed stage and retry generation.
+        from rag_diag.repair.runtime import repair_run
 
-        Each attempt is a normal trace record.  If deterministic generation still
-        fails the fact graph after the retry budget, a review record retains all
-        attempt IDs and their evidence for a human decision.
-        """
-        cause = {"index_fault": "stale_index", "context_fault": "context_omission",
-                 "generation_fault": "generation_conflict"}.get(stage, stage)
-        plan = plan_repair(cause, evidence={"fault_run_id": faulty["run_id"]})
-        action = f"{qid}-{stage}-fact-repair"
-        store.put(action, "repair", {
-            "repair_plan": plan, "repair_action": plan["action"],
-            "action": "fact_graph_repair_and_retry", "fault_stage": stage,
-            "fault_run_id": faulty["run_id"], "reason": faulty.get("fact_reasons", []),
-            "retry_reason": faulty.get("fact_reasons", []),
-            "max_retries": 2, "from_index": faulty.get("index_version"),
-            "to_index": index_id, "support_id": support.get("id") if support else None,
-        }, faulty["run_id"])
-        attempts = []
-        parent_id = action
-        # The first retry uses the strict citation prompt; the second allows the
-        # established date citation format, which the validator normalizes.
-        for attempt, prompt_mode in enumerate(("exact-id", "original"), start=1):
-            result = run(f"{stage}_fact_retry_{attempt}",
-                         f"{stage} · 事实图修复重试 {attempt}", index, index_id,
-                         parent=parent_id, mode=prompt_mode,
-                         repair_attempt=attempt,
-                         repair_reason=faulty.get("fact_reasons", []))
-            attempts.append(result)
-            if result["fact_status"] == "pass":
-                store.put(f"{action}-accepted", "repair_acceptance", {
-                    "status": "pass", "attempt": attempt, "run_id": result["run_id"],
-                    "attempts": [x["run_id"] for x in attempts]}, result["run_id"])
-                return result
-            parent_id = result["run_id"]
-            if result["fact_status"] != "fail":
-                break
-        review = {"status": "review", "fault_stage": stage,
-                  "fault_run_id": faulty["run_id"],
-                  "attempts": [x["run_id"] for x in attempts],
-                  "fact_checks": [x["fact_status"] for x in attempts],
-                  "reasons": [x["fact_reasons"] for x in attempts]}
-        store.put(f"{action}-review", "repair_review", review, parent_id)
-        return {"status": "review", "run_id": f"{action}-review",
-                "fact_status": "review", "fact_reasons": review["reasons"]}
+        def retrieve_new():
+            candidates = index.search(queries[qid].unsqueeze(0), [question["as_of"]],
+                                      provenance["k"]).candidates[0]
+            return candidates, select_context(candidates, index.passages, question["as_of"], question["doc_id"])
+
+        result = repair_run(store, faulty["run_id"], catalog, generator,
+                            retrieve_new=retrieve_new, new_index_id=index_id,
+                            new_index_passage_ids=[p["id"] for p in index.passages])
+        experiment[f"{stage}_repair"] = {"run_id": faulty["run_id"],
+            "final_status": result["final_status"], "retries": len(result["attempts"]),
+            "answer": result.get("answer"), "fact_reasons": result["fact_check"]["reasons"]}
+        return result
 
     run("normal", "正常回答", new, new_id)
     index_fault = run("index_fault", "故障一 · 使用旧索引", old, old_id)

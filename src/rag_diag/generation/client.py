@@ -82,6 +82,9 @@ class Generator:
         """Regenerate once from an evidence-directed repair prompt."""
         messages = build_repair_prompt(question, expected_fact_graph, failure_reason,
                                        citation_formats, context)
+        return self.generate_messages(messages, context)
+
+    def generate_messages(self, messages: list[dict], context: list[dict]) -> dict:
         prompt = self.tokenizer.apply_chat_template(messages, tokenize=False,
                                                      add_generation_prompt=True)
         inputs = self.tokenizer(prompt, add_special_tokens=False, return_tensors="pt").to("cuda")
