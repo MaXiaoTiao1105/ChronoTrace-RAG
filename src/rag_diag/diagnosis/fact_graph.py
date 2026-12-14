@@ -32,6 +32,7 @@ def infer_question_schema(question: str) -> dict:
     elif re.search(r"which .* lines?\b|what .* lines?\b", q): kind = "multi_value"
     elif re.match(r"how old\b", q): kind = "age"
     elif "birthdate" in q: kind = "date_or_year"
+    elif "population" in q: kind = "quantity"
     elif "floor" in q: kind = "location_level"
     relation = "answer_value"
     for token, relation_name in {"floor": "located_at_floor", "located": "located_at", "signed": "signed_by", "served": "served_by", "won": "won_by", "score": "has_score", "population": "has_population", "born": "born_on", "died": "died_on"}.items():
@@ -72,7 +73,7 @@ def _graph_base(question: dict, text: str) -> dict:
     schema = infer_question_schema(question.get("text", ""))
     qualifier = QUALIFIER.search(text or "")
     dates = DATE.findall(text or "")
-    return {**schema, "values": _values(text), "entities": _entities(text, question), "qualifier": qualifier.group(1).casefold() if qualifier else None, "unit": _unit(text), "scale": re.findall(r"\b(?:million|billion|thousand)\b", normalize(text)), "time": dates[-1] if dates else None, "negated": bool(re.search(r"\b(?:not|never|no|unknown)\b", text or "", re.I))}
+    return {**schema, "values": _values(text), "entities": _entities(text, question), "qualifier": qualifier.group(1).casefold() if qualifier else None, "unit": _unit(text), "scale": re.findall(r"\b(?:million|billion|thousand)\b", normalize(text)), "time": dates[-1] if dates else None, "negated": bool(re.search(r"\b(?:not|never|no|unknown)\b", re.sub(r"\bNo\.\s*(?=\d)", "rank ", text or "", flags=re.I), re.I))}
 
 
 def quantity_span(question: dict, text: str) -> str | None:
@@ -103,6 +104,10 @@ def build_fact_graph(question: dict, passage: dict) -> dict:
     schema = infer_question_schema(question.get("text", ""))
     bound = attributed_span(question.get("text", ""), text) if schema["answer_type"] in {"quantity", "age", "date_or_year"} else None
     span = bound["text"] if bound else quantity_span(question, text)
+    # A typed money question can select one explicit currency value, not ages in its context.
+    if not span and re.search(r"\b(?:fee|cost|price)\b", question.get("text", ""), re.I):
+        money = list(re.finditer(r"(?:US\$|[$£€₹])\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s+(?:million|billion|thousand))?", text, re.I))
+        if len(money) == 1: span = money[0].group()
     graph = _graph_base(question, span or text)
     if span:
         graph.update(answer_text=span, answer_span={"text": span, "start": text.index(span),
@@ -111,6 +116,14 @@ def build_fact_graph(question: dict, passage: dict) -> dict:
         graph["answer_span"] = {k: bound[k] for k in ("text", "start", "end")}
         graph["binding"] = bound["binding"]
         graph["subject"] = bound["binding"]["entity"]
+    # Question-supplied numbers identify context (season, rank, age group), not new answers.
+    context_values = set(normalize(v) for v in _values(question.get("text", "")))
+    if graph["answer_type"] == "quantity":
+        context_values.update(normalize(v) for v in re.findall(r"\bAs of (\d{4})\b", text, re.I))
+    answer_values = [v for v in graph["values"] if normalize(v) not in context_values]
+    if answer_values and len(answer_values) != len(graph["values"]):
+        graph["context_values"] = sorted(set(normalize(v) for v in graph["values"]) & context_values)
+        graph["values"] = answer_values
     graph.update({"passage_id": passage.get("id"), "doc_id": passage.get("doc_id"),
                   "snapshot_date": passage.get("snapshot_date"), "source": passage.get("id")})
     graph.update(passage.get("fact_graph") or {})
@@ -138,7 +151,7 @@ def validate_answer_graph(question: dict, expected: dict, answer: str, cited_ids
     observed = answer_graph(question, answer)
     reasons: list[str] = []
     expected_values = {normalize(v) for v in expected.get("values", [])}
-    observed_values = {normalize(v) for v in observed.get("values", [])}
+    observed_values = {normalize(v) for v in observed.get("values", [])} - set(expected.get("context_values", []))
     if expected_values:
         if not observed_values: reasons.append("value_not_extractable")
         elif expected_values != observed_values: reasons.append("value_mismatch")

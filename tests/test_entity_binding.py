@@ -60,3 +60,28 @@ class EntityBindingTest(unittest.TestCase):
             self.assertEqual(result['final_status'], 'review')
             self.assertEqual(len(calls), 1)
             s.close()
+
+    def test_question_numbers_are_context_not_required_answers(self):
+        q = dict(self.q, text='In what year did the single reach #21?')
+        g = build_fact_graph(q, dict(self.p, text='His 1972 single reached #21 on the chart.'))
+        self.assertEqual(g['values'], ['1972'])
+        self.assertEqual(validate_answer_graph(q, g, '1972', require_citation=False)['status'], 'pass')
+        self.assertNotEqual(validate_answer_graph(q, g, '1974', require_citation=False)['status'], 'pass')
+
+    def test_rank_abbreviation_is_not_negation(self):
+        q = dict(self.q, text='How many women ranked No. 1 have been year-end No. 1?')
+        g = build_fact_graph(q, dict(self.p, text='Of the women ranked No. 1, 16 have been year-end No. 1.'))
+        self.assertEqual(g['values'], ['16'])
+        self.assertFalse(g['negated'])
+        self.assertEqual(validate_answer_graph(q, g, '16', require_citation=False)['status'], 'pass')
+
+    def test_population_context_year_and_fee_age_group(self):
+        q = dict(self.q, text='What is the population of Exampletown?')
+        g = build_fact_graph(q, dict(self.p, text='As of 2019, the population of Exampletown was 5,497.'))
+        self.assertEqual(g['values'], ['5,497'])
+        self.assertEqual(validate_answer_graph(q, g, '5,497', require_citation=False)['status'], 'pass')
+        q = dict(self.q, text='What is the annual fee for children aged 4–5 years?')
+        g = build_fact_graph(q, dict(self.p, text='The annual fee is £14,280 for children aged 4–5 years.'))
+        self.assertEqual(g['values'], ['14,280'])
+        self.assertIsNone(g['unit'])
+        self.assertEqual(validate_answer_graph(q, g, '£14,280', require_citation=False)['status'], 'pass')
