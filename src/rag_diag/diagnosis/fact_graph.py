@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from rag_diag.diagnosis.evidence import attributed_span, ENTITY_ALIASES
 
 VALUE = re.compile(r"(?<![\w.])(?:[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:st|nd|rd|th)?%?)(?!\w|\.\d)", re.I)
 QUALIFIER = re.compile(r"\b(at least|at most|more than|less than|over|under|between|about|approximately)\b", re.I)
@@ -29,6 +30,8 @@ def infer_question_schema(question: str) -> dict:
     elif re.match(r"when\b|what year\b|what season\b", q): kind = "date_or_year"
     elif re.match(r"how many\b|how much\b|what (?:is|was) the (?:number|total|amount)\b", q): kind = "quantity"
     elif re.search(r"which .* lines?\b|what .* lines?\b", q): kind = "multi_value"
+    elif re.match(r"how old\b", q): kind = "age"
+    elif "birthdate" in q: kind = "date_or_year"
     elif "floor" in q: kind = "location_level"
     relation = "answer_value"
     for token, relation_name in {"floor": "located_at_floor", "located": "located_at", "signed": "signed_by", "served": "served_by", "won": "won_by", "score": "has_score", "population": "has_population", "born": "born_on", "died": "died_on"}.items():
@@ -97,11 +100,17 @@ def quantity_span(question: dict, text: str) -> str | None:
 def build_fact_graph(question: dict, passage: dict) -> dict:
     """Build the expected graph from the applicable evidence passage."""
     text = passage.get("text", "")
-    span = quantity_span(question, text)
+    schema = infer_question_schema(question.get("text", ""))
+    bound = attributed_span(question.get("text", ""), text) if schema["answer_type"] in {"quantity", "age", "date_or_year"} else None
+    span = bound["text"] if bound else quantity_span(question, text)
     graph = _graph_base(question, span or text)
     if span:
         graph.update(answer_text=span, answer_span={"text": span, "start": text.index(span),
                                                   "end": text.index(span) + len(span)})
+    if bound:
+        graph["answer_span"] = {k: bound[k] for k in ("text", "start", "end")}
+        graph["binding"] = bound["binding"]
+        graph["subject"] = bound["binding"]["entity"]
     graph.update({"passage_id": passage.get("id"), "doc_id": passage.get("doc_id"),
                   "snapshot_date": passage.get("snapshot_date"), "source": passage.get("id")})
     graph.update(passage.get("fact_graph") or {})
@@ -124,7 +133,7 @@ def _citation_matches(citation: str, expected: dict) -> bool:
     return value in candidates
 
 
-def validate_answer_graph(question: dict, expected: dict, answer: str, cited_ids: list[str] | None = None) -> dict:
+def validate_answer_graph(question: dict, expected: dict, answer: str, cited_ids: list[str] | None = None, *, require_citation: bool = True) -> dict:
     """Return ``pass``, ``fail`` or ``review`` with machine-readable evidence."""
     observed = answer_graph(question, answer)
     reasons: list[str] = []
@@ -144,7 +153,18 @@ def validate_answer_graph(question: dict, expected: dict, answer: str, cited_ids
     if expected.get("negated") != observed.get("negated") and expected.get("negated") is not None: reasons.append("negation_mismatch")
     citations = list(cited_ids or []) + observed.get("citations", [])
     citation = any(_citation_matches(c, expected) for c in citations)
-    if not citation: reasons.append("unsupported_citation")
+    citation_issues = []
+    if not observed.get("citations"): citation_issues.append("missing_citation")
+    elif not citation or any(not _citation_matches(c, expected) for c in observed["citations"]): citation_issues.append("unsupported_citation")
+    if require_citation and citation_issues: reasons.append("unsupported_citation")
+    binding = expected.get("binding")
+    if binding:
+        wrong = [e for e in binding["alternatives"] if e != binding["entity"]
+                 and re.search(r"(?<!\w)" + re.escape(e.casefold()) + r"(?!\w)", normalize(observed["text"]))]
+        wrong += [alias for alias, entity in ENTITY_ALIASES.items()
+                  if any(entity == alternative.casefold() for alternative in binding["alternatives"] if alternative != binding["entity"])
+                  and re.search(r"\b" + alias + r"\b", normalize(observed["text"]))]
+        if wrong: reasons.append("entity_binding_mismatch")
     # Empty, abstained or untyped nonnumeric answers cannot pass on a citation alone.
     if not observed.get("text") or re.match(r"^unknown\b", normalize(observed.get("text", ""))):
         reasons.append("answer_not_extractable")
@@ -155,4 +175,6 @@ def validate_answer_graph(question: dict, expected: dict, answer: str, cited_ids
     if not reasons: status = "pass"
     elif all(reason == "unsupported_citation" for reason in reasons) or any("not_extractable" in reason for reason in reasons): status = "review"
     else: status = "fail"
-    return {"status": status, "reasons": reasons, "expected": expected, "observed": observed, "citation_supported": citation}
+    return {"status": status, "reasons": reasons, "expected": expected, "observed": observed, "citation_supported": citation,
+            "citation_check": {"status": "pass" if not citation_issues else "review", "reasons": citation_issues},
+            "require_citation": require_citation}

@@ -28,4 +28,4 @@ def repair_run(store, run_id, catalog, generator, *, retrieve_new=None, new_inde
     return RepairController(store,
         lambda question, context, messages, mode: generator.generate_messages(messages, context),
         apply).run({**run, "run_id": run_id, "expected_fact_graph": expected,
-                    "diagnosis": diagnose(run, catalog)})
+                    "require_citation": False, "diagnosis": diagnose(run, catalog)})

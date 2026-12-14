@@ -17,10 +17,11 @@ def plan_repair(cause: str, *, evidence=None) -> dict:
                "context_omission": "restore_expected_context",
                "generation_conflict": "regenerate_answer",
                "citation_only": "repair_citation",
+               "unit_only": "restore_unit",
                "extractive": "extract_answer_span"}
     action = actions.get(cause, "review")
     return {"cause": cause, "action": action, "retryable": action != "review",
-            "fast_path": cause in {"citation_only", "extractive"}, "evidence": evidence or []}
+            "fast_path": cause in {"citation_only", "unit_only", "extractive"}, "evidence": evidence or []}
 
 
 class RepairController:
@@ -41,7 +42,10 @@ class RepairController:
         root = state.get("run_id") or uuid.uuid4().hex
         q, expected = state["question"], state["expected_fact_graph"]
         state["run_id"] = root
-        check = validate_answer_graph(q, expected, state.get("answer", ""))
+        require_citation = state.get("require_citation", True)
+        def validate(answer):
+            return validate_answer_graph(q, expected, answer, require_citation=require_citation)
+        check = validate(state.get("answer", ""))
         attempts, answers = [], []
         # Retain the input even if the caller did not persist a run record.
         self.store.put(f"repair-input-{root}", "repair_input", state, root)
@@ -56,6 +60,8 @@ class RepairController:
                 reasons = check["reasons"]
                 if structural in {"stale_index", "context_omission", "insufficient_evidence", "retrieval_miss"}:
                     cause = structural
+                elif reasons == ["unit_mismatch"] and not check["observed"].get("unit") and expected.get("answer_span"):
+                    cause = "unit_only"
                 elif reasons == ["unsupported_citation"]:
                     cause = "citation_only"
                 elif check["status"] == "review":
@@ -84,6 +90,10 @@ class RepairController:
                     body = re.sub(r"\[[^\[\]]+\]", "", state["answer"]).strip()
                     generated = {"answer": f'{body} [{expected["passage_id"]}]',
                                  "prompt_version": "citation-normalization-v1"}
+                elif cause == "unit_only":
+                    body = re.sub(r"\[[^\[\]]+\]", "", state["answer"]).strip().rstrip(".")
+                    labels = re.findall(r"\[[^\[\]]+\]", state["answer"])
+                    generated = {"answer": " ".join([f'{body} {expected["unit"]}', *labels]), "prompt_version": "unit-restoration-v1"}
                 elif cause == "extractive":
                     span = expected["answer_span"]
                     if expected["evidence_text"][span["start"]:span["end"]] != span["text"]:
@@ -102,7 +112,7 @@ class RepairController:
                                  unknown_citations=[c for c in citations if not _citation_matches(c, expected)],
                                  cited_passage_ids=[expected["passage_id"]] if any(_citation_matches(c, expected) for c in citations) else [])
                 state.update(generated)
-                check = validate_answer_graph(q, expected, state.get("answer", ""))
+                check = validate(state.get("answer", ""))
                 record = {**decision, **generated, "question": q, "context": context,
                           "index_version": state.get("index_version"),
                           "index_passage_ids": state.get("index_passage_ids"),
@@ -114,11 +124,18 @@ class RepairController:
                 if check["status"] == "pass":
                     status = "pass"
                     break
+                # Do not spend another model call when it changed neither answer nor reasons.
+                if (not expected.get("answer_span") and answers[-1]["answer"] == answers[-2]["answer"]
+                        and answers[-1]["fact_check"]["reasons"] == answers[-2]["fact_check"]["reasons"]):
+                    break
                 # Identical deterministic output cannot improve on a second identical call.
                 if len(answers) > 2 and answers[-1]["answer"] == answers[-2]["answer"]:
                     break
         result = {**state, "fact_check": check, "attempts": attempts,
-                  "all_answers": answers, "final_status": status}
+                  "all_answers": answers, "final_status": status,
+                  "evidence_support": {"passage_id": expected.get("passage_id"),
+                      "grounded_in_context": any(p.get("id") == expected.get("passage_id") and p.get("text") == expected.get("evidence_text") for p in state.get("context", [])),
+                      "answer_span": expected.get("answer_span"), "binding": expected.get("binding")}}
         self.store.put(f"repair-final-{root}",
                        "repair_acceptance" if status == "pass" else "repair_review", result, root)
         return result

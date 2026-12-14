@@ -60,7 +60,7 @@ class PrecisionTest(unittest.TestCase):
     def test_model_prefix_is_not_a_counted_object(self):
         question = dict(self.q, text="How many Bv 206S units are in service with Sweden?")
         graph = build_fact_graph(question, dict(self.p, text="Germany (379 Bv 206D/S), Italy (158 units), Sweden (93 units)."))
-        self.assertNotIn("answer_span", graph)
+        self.assertEqual(graph["answer_span"]["text"], "93 units")
         self.assertNotEqual(validate_answer_graph(question, graph, "379 Bv [2024-09-01]")["status"], "pass")
 
     def test_counted_noun_phrase_is_preserved(self):

@@ -22,7 +22,8 @@ def build_repair_prompt(
     is not forced into a fixed question template.
     """
     reasons = [failure_reason] if isinstance(failure_reason, str) else list(failure_reason)
-    formats = list(citation_formats or DEFAULT_CITATION_FORMATS)
+    concrete = [f'[{expected_fact_graph[k]}]' for k in ("snapshot_date", "passage_id") if expected_fact_graph.get(k)]
+    formats = list(citation_formats or concrete or DEFAULT_CITATION_FORMATS)
     material = []
     for passage in context or []:
         material.append({
@@ -44,13 +45,13 @@ def build_repair_prompt(
         "In this archive, facts persist until superseded. Use the latest supplied snapshot "
         "at or before the question date, including a snapshot earlier than that date. "
         "Repair the answer using only the supplied evidence and expected fact graph. "
-        "Return one brief direct answer and a supporting citation. Preserve every "
+        "Return one brief direct answer. A visible citation is optional; provenance is recorded internally. Preserve every "
         "required scope word (such as at least, at most, more than, less than, over, "
         "under, or between), the entity answer, negation, units, and time information. "
         "Copy required graph values and their qualifiers exactly, including required time fields. "
         "Change only the fields named in failure_reason; preserve already supported facts. "
-        "Do not add outside facts, repeat retrieval, or discuss the repair. A citation "
-        "may use [2024-09-01], [doc_id@date], or the complete passage ID exactly. "
+        "Do not add outside facts, repeat retrieval, or discuss the repair. If citing, "
+        "copy one of available_citation_formats exactly; never copy a placeholder. "
         "If the graph cannot be supported by the evidence, answer Unknown.\n\n"
         "Repair input (JSON):\n" + json.dumps(payload, ensure_ascii=False, sort_keys=True)
     )
