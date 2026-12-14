@@ -36,6 +36,13 @@ class SemanticVerificationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_items(["winners"], "17", "How many won?", [{"id":0,"covered":True,"claim":claim}])
 
+    def test_conversion_cannot_repair_a_candidate_before_checking_it(self):
+        for answer, claim in [("17 hours", "17 minutes"), ("nearly 17", "17"),
+                              ("Yes", "The service does not operate"), ("No", "The service operates")]:
+            with self.assertRaises(ValueError):
+                check_items(["requested fact"], answer, "What is the answer?",
+                            [{"id":0,"covered":True,"claim":claim}])
+
     def test_all_question_requirements_must_be_accounted_for(self):
         with self.assertRaises(ValueError):
             check_items(["members", "branches"], "17", "How many?", [{"id":0,"covered":True,"claim":"17 members"}])

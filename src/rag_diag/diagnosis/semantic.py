@@ -9,6 +9,25 @@ import time
 from rag_diag.diagnosis.fact_graph import CITATION, SNAPSHOT, VALUE, normalize
 
 VERIFIER_VERSION = "question-support-v1"
+SCOPE_OPERATORS = {"about": "approx", "around": "approx", "approximately": "approx",
+                   "nearly": "nearly", "almost": "nearly", "up to": "upper", "at most": "upper",
+                   "over": "greater", "more than": "greater", "at least": "lower",
+                   "under": "less", "less than": "less", "between": "between"}
+
+
+def surface_fields(text: str) -> set[str]:
+    text = re.sub(r"\bno\.\s*(?=\d)", "rank ", text.casefold())
+    fields = {"scope:" + v for k,v in SCOPE_OPERATORS.items() if re.search(r"\b"+k+r"\b",text)}
+    for pattern, label in [(r"\b(?:not|never|no)\b|n't\b", "negation"),
+                           (r"%|\bpercent(?:age)?\b", "percent"),
+                           (r"\bminutes?\b", "minutes"), (r"\bhours?\b", "hours"),
+                           (r"\bdays?\b", "days"), (r"\byears?\b", "years"),
+                           (r"\bmillion\b", "million"), (r"\bbillion\b", "billion")]:
+        if re.search(pattern,text):
+            fields.add(label)
+    from rag_diag.diagnosis.fields import currency_codes
+    fields.update("currency:"+c for c in currency_codes(text))
+    return fields
 
 
 def requirement_messages(question: dict) -> list[dict]:
@@ -68,6 +87,10 @@ def check_items(requirements: list[str], answer: str, question: str, items: list
         raise ValueError("Candidate numbers were dropped")
     if not numeric_values(joined) <= numeric_values(answer + " " + question):
         raise ValueError("Claim conversion invented numbers")
+    if not surface_fields(answer) <= surface_fields(joined):
+        raise ValueError("Claim conversion dropped scope, unit or negation")
+    if not surface_fields(joined) <= surface_fields(answer + " " + question):
+        raise ValueError("Claim conversion added scope, unit or negation")
     return claims
 
 
@@ -77,10 +100,7 @@ def scope_constraints(evidence: str, answer: str, claims: list[str]) -> list[str
     This checks a value already asserted by the candidate; it never selects the
     question's target value. Repeated/ambiguous source values are left to the checker.
     """
-    operators = {"about": "approx", "around": "approx", "approximately": "approx",
-                 "nearly": "nearly", "almost": "nearly", "up to": "upper", "at most": "upper",
-                 "over": "greater", "more than": "greater", "at least": "lower",
-                 "under": "less", "less than": "less"}
+    operators = {k:v for k,v in SCOPE_OPERATORS.items() if k != "between"}
     pattern = r"\b(" + "|".join(operators) + r")\s*$"
     claimed = numeric_values(" ".join(claims))
     reasons = []
