@@ -5,9 +5,10 @@ from __future__ import annotations
 import re
 import unicodedata
 from rag_diag.diagnosis.evidence import attributed_span, ENTITY_ALIASES
+from rag_diag.diagnosis.fields import field_span, currency_codes
 
 VALUE = re.compile(r"(?<![\w.])(?:[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:st|nd|rd|th)?%?)(?!\w|\.\d)", re.I)
-QUALIFIER = re.compile(r"\b(at least|at most|more than|less than|over|under|between|about|approximately)\b", re.I)
+QUALIFIER = re.compile(r"\b(at least|at most|more than|less than|over|under|between|about|around|approximately)\b", re.I)
 CITATION = re.compile(r"\[([^\[\]]+)\]")
 SNAPSHOT = re.compile(r"\bSnapshot:\s*(\d{4}-\d{2}-\d{2})\b\.?", re.I)
 DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
@@ -27,7 +28,7 @@ def infer_question_schema(question: str) -> dict:
     kind = "unknown"
     if re.match(r"who\b", q): kind = "person_or_organization"
     elif re.match(r"where\b", q): kind = "place"
-    elif re.match(r"when\b|what year\b|what season\b", q): kind = "date_or_year"
+    elif re.match(r"when\b|(?:in|until) what year\b|what year\b|what season\b", q): kind = "date_or_year"
     elif re.match(r"how many\b|how much\b|what (?:is|was) the (?:number|total|amount)\b", q): kind = "quantity"
     elif re.search(r"which .* lines?\b|what .* lines?\b", q): kind = "multi_value"
     elif re.match(r"how old\b", q): kind = "age"
@@ -65,7 +66,7 @@ def _entities(text: str, question: dict | None = None) -> list[str]:
 
 
 def _unit(text: str) -> str | None:
-    match = re.search(r"\b(?:\d+(?:,\d{3})*(?:\.\d+)?)\s*([%]|pages?|teams?|goals?|days?|years?|states?|units?)\b", text or "", re.I)
+    match = re.search(r"\b(?:\d+(?:,\d{3})*(?:\.\d+)?)\s*([%]|pages?|teams?|goals?|days?|years?|states?|units?|minutes?|mins?|hours?|seconds?)\b", text or "", re.I)
     return match.group(1).casefold() if match else None
 
 
@@ -92,7 +93,7 @@ def quantity_span(question: dict, text: str) -> str | None:
         return None
     object_pattern = "(?:" + re.escape(phrase) + "|" + re.escape(head) + ")"
     value = r"[+-]?\d+(?:,\d{3})*(?:\.\d+)?%?"
-    scope = r"(?:(?:at least|at most|more than|less than|over|under|between|about|approximately)\s+)?"
+    scope = r"(?:(?:at least|at most|more than|less than|over|under|between|about|around|approximately)\s+)?"
     pattern = scope + value + r"(?:\s*(?:[-–—]|to|and)\s*" + value + r")?(?:\s+(?:million|billion|thousand))?\s+" + object_pattern + r"\b"
     matches = list(re.finditer(pattern, text, re.I))
     return matches[0].group() if len(matches) == 1 else None
@@ -103,7 +104,8 @@ def build_fact_graph(question: dict, passage: dict) -> dict:
     text = passage.get("text", "")
     schema = infer_question_schema(question.get("text", ""))
     bound = attributed_span(question.get("text", ""), text) if schema["answer_type"] in {"quantity", "age", "date_or_year"} else None
-    span = bound["text"] if bound else quantity_span(question, text)
+    selected = None if bound else field_span(question.get("text", ""), text)
+    span = bound["text"] if bound else selected["text"] if selected else quantity_span(question, text)
     # A typed money question can select one explicit currency value, not ages in its context.
     if not span and re.search(r"\b(?:fee|cost|price)\b", question.get("text", ""), re.I):
         money = list(re.finditer(r"(?:US\$|[$£€₹])\s*\d+(?:,\d{3})*(?:\.\d+)?(?:\s+(?:million|billion|thousand))?", text, re.I))
@@ -112,6 +114,9 @@ def build_fact_graph(question: dict, passage: dict) -> dict:
     if span:
         graph.update(answer_text=span, answer_span={"text": span, "start": text.index(span),
                                                   "end": text.index(span) + len(span)})
+    if selected:
+        graph["answer_span"] = {k: selected[k] for k in ("text", "start", "end")}
+        graph["projection_rule"] = selected["rule"]
     if bound:
         graph["answer_span"] = {k: bound[k] for k in ("text", "start", "end")}
         graph["binding"] = bound["binding"]
@@ -124,6 +129,14 @@ def build_fact_graph(question: dict, passage: dict) -> dict:
     if answer_values and len(answer_values) != len(graph["values"]):
         graph["context_values"] = sorted(set(normalize(v) for v in graph["values"]) & context_values)
         graph["values"] = answer_values
+        # One remaining explicit quantity after removing question/date context has an auditable span.
+        if not span and graph["answer_type"] == "quantity" and len(answer_values) == 1:
+            occurrences = [m for m in VALUE.finditer(text) if normalize(m[0]) == normalize(answer_values[0])]
+            if len(occurrences) == 1 and not graph.get("qualifier") and not graph.get("negated"):
+                m = occurrences[0]
+                graph["answer_span"] = {"text": m[0], "start": m.start(), "end": m.end()}
+                graph["answer_text"] = m[0]
+                graph["projection_rule"] = "unique_quantity_after_context"
     graph.update({"passage_id": passage.get("id"), "doc_id": passage.get("doc_id"),
                   "snapshot_date": passage.get("snapshot_date"), "source": passage.get("id")})
     graph.update(passage.get("fact_graph") or {})
@@ -160,6 +173,9 @@ def validate_answer_graph(question: dict, expected: dict, answer: str, cited_ids
         observed_entities = {normalize(v) for v in observed.get("entities", []) if len(normalize(v)) >= 3}
         if expected_entities and not expected_entities.intersection(observed_entities): reasons.append("entity_mismatch")
         elif not expected_entities or not observed_entities: reasons.append("entity_not_extractable")
+    expected_currency = currency_codes(expected.get("answer_text", expected.get("evidence_text", "")))
+    observed_currency = currency_codes(observed["text"])
+    if expected_currency and observed_currency and expected_currency != observed_currency: reasons.append("currency_mismatch")
     if expected.get("scale", []) != observed.get("scale", []): reasons.append("scale_mismatch")
     if expected.get("qualifier") and expected["qualifier"] != observed.get("qualifier"): reasons.append("qualifier_mismatch")
     if expected.get("unit") and expected["unit"] != observed.get("unit"): reasons.append("unit_mismatch")
