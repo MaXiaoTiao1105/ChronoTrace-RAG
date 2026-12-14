@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from rag_diag.diagnosis.semantic import QuestionAwareVerifier, check_items, scope_constraints, parse_object
+from rag_diag.diagnosis.semantic import QuestionAwareVerifier, check_items, scope_constraints, parse_object, copied_statement
 from rag_diag.repair.controller import RepairController
 from rag_diag.diagnosis.fact_graph import build_fact_graph
 
@@ -24,6 +24,11 @@ class SemanticVerificationTest(unittest.TestCase):
         items = [{"id":0,"covered":True,"claim":"17 authors won"}]
         self.assertEqual(parse_object(json.dumps(items)), {"items":items})
         self.assertEqual(parse_object('["winners"]'), {"requirements":["winners"]})
+
+    def test_exact_support_requires_a_whole_sentence(self):
+        self.assertTrue(copied_statement("The service does not operate on Sundays.", "The service does not operate on Sundays."))
+        self.assertFalse(copied_statement("The service does not operate on Sundays.", "The service operates on Sundays."))
+        self.assertFalse(copied_statement("It is false that the service operates on Sundays.", "The service operates on Sundays."))
 
     def verifier(self, items, support=0.99, requirements=None):
         replies = iter([{"requirements": requirements or ["number of award winners"]}, {"items": items}])
@@ -67,7 +72,7 @@ class SemanticVerificationTest(unittest.TestCase):
     def test_uncertain_or_invalid_score_is_review(self):
         for value in [0.6, float("nan")]:
             v = self.verifier([{"id":0,"covered":True,"claim":"17 authors won"}], support=value)
-            self.assertEqual(v({"text":"How many won?"}, {"text":"17 won"}, "17")["status"], "review")
+            self.assertEqual(v({"text":"How many won?"}, {"text":"Of those nominated, 17 won."}, "17")["status"], "review")
 
     def test_scope_constraints_check_asserted_values_not_target_selection(self):
         self.assertEqual(scope_constraints("Nearly 820 books and 12 shelves.", "820 books", ["820 books"]), ["scope_not_preserved"])

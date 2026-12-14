@@ -136,6 +136,13 @@ def scope_constraints(evidence: str, answer: str, claims: list[str]) -> list[str
     return list(dict.fromkeys(reasons))
 
 
+def copied_statement(evidence: str, claim: str) -> bool:
+    """Exact whole source sentence support, never a number/noun substring match."""
+    canonical = lambda s: normalize(s).strip(" .?!")
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", evidence)
+    return bool(canonical(claim)) and any(canonical(claim) == canonical(s) for s in sentences)
+
+
 class MiniCheckSupport:
     """Transformers adapter for the published MiniCheck-Flan-T5-Large protocol.
 
@@ -206,11 +213,15 @@ class QuestionAwareVerifier:
                 evidence = (passage.get("title", "") + "\n" + passage["text"]).strip()
                 result["support_input"] = evidence
                 scores = self.support.score(evidence, claims)
-                result["support_scores"] = scores
+                result["model_support_scores"] = scores
                 if len(scores) != len(claims):
                     raise ValueError("Missing support scores")
                 if any(not math.isfinite(s) or not 0 <= s <= 1 for s in scores):
                     raise ValueError("Invalid support score")
+                copied = [copied_statement(passage["text"], c) for c in claims]
+                scores = [1.0 if exact else s for exact,s in zip(copied,scores)]
+                result["copied_source_statements"] = copied
+                result["support_scores"] = scores
                 if any(s < self.threshold for s in scores):
                     result["reasons"].append("claim_not_supported")
                     # An intermediate support score is uncertainty, not proven contradiction.
