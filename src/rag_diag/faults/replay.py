@@ -200,7 +200,7 @@ def replay_case(store, generator, case):
     return experiment, labels
 
 
-def replay_faults(cases_path: Path, model_path: Path, output: Path):
+def replay_faults(cases_path: Path, model_path: Path, output: Path, *, verifier_model=None, support_threshold=0.9):
     cases = json.loads(cases_path.read_text())
     if not cases or len({case["question_id"] for case in cases}) != len(cases):
         raise ValueError("Provide at least one case and unique question IDs")
@@ -218,7 +218,10 @@ def replay_faults(cases_path: Path, model_path: Path, output: Path):
         "gpu": torch.cuda.get_device_name(0), "torch": torch.__version__,
         "cuda": torch.version.cuda, "prompt_mode": "exact-id",
     }
-    generator = Generator(str(model_path))
+    if verifier_model:
+        manifest["verifier"] = {"model": fingerprint(str(verifier_model)),
+                                "support_threshold": support_threshold, "version": "question-support-v1"}
+    generator = Generator(str(model_path), verifier_model=verifier_model, support_threshold=support_threshold)
     summary = {}
     labels = {}
     store = Store(output / "trace.sqlite3")

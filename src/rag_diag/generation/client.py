@@ -1,6 +1,7 @@
 """Local generation through Transformers; no custom model implementation."""
 
 import re
+import time
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -42,7 +43,7 @@ def build_messages(question: dict, context: list[dict], mode: str) -> tuple:
 
 
 class Generator:
-    def __init__(self, path: str):
+    def __init__(self, path: str, *, verifier_model=None, support_threshold=0.9):
         self.tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
         if not self.tokenizer.chat_template:
             raise ValueError("Use an instruction model with its official chat template")
@@ -50,6 +51,19 @@ class Generator:
             path, local_files_only=True, dtype=torch.bfloat16,
             attn_implementation="eager",
         ).to("cuda").eval()
+        self.verifier = None
+        if verifier_model:
+            from rag_diag.diagnosis.semantic import MiniCheckSupport, QuestionAwareVerifier
+            self.verifier = QuestionAwareVerifier(self.audit_messages, MiniCheckSupport(verifier_model),
+                                                 threshold=support_threshold)
+
+    def audit_messages(self, messages: list[dict], max_new_tokens: int) -> dict:
+        """Bounded structured checks; keep the exact prompts and raw output."""
+        start = time.perf_counter()
+        result = self.generate_messages(messages, [], max_new_tokens=max_new_tokens,
+                                        prompt_version="question-support-v1")
+        result["generation_time"] = time.perf_counter() - start
+        return result
 
     def answer(self, question: dict, context: list[dict], mode: str = "exact-id") -> dict:
         messages, citation_map = build_messages(question, context, mode)
@@ -84,12 +98,13 @@ class Generator:
                                        citation_formats, context)
         return self.generate_messages(messages, context)
 
-    def generate_messages(self, messages: list[dict], context: list[dict]) -> dict:
+    def generate_messages(self, messages: list[dict], context: list[dict], *,
+                          max_new_tokens=96, prompt_version="fact-repair-v1") -> dict:
         prompt = self.tokenizer.apply_chat_template(messages, tokenize=False,
                                                      add_generation_prompt=True)
         inputs = self.tokenizer(prompt, add_special_tokens=False, return_tensors="pt").to("cuda")
         with torch.inference_mode():
-            output = self.model.generate(**inputs, max_new_tokens=96, do_sample=False,
+            output = self.model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False,
                                          pad_token_id=self.tokenizer.eos_token_id)
         generated = output[0, inputs.input_ids.shape[1]:]
         answer = self.tokenizer.decode(generated, skip_special_tokens=True).strip()
@@ -99,7 +114,7 @@ class Generator:
                 "unknown_citations": [c for c in citations if c not in known],
                 "cited_passage_ids": [c for c in citations if c in known],
                 "prompt": prompt, "messages": messages,
-                "prompt_version": "fact-repair-v1", "input_tokens": inputs.input_ids.shape[1],
+                "prompt_version": prompt_version, "input_tokens": inputs.input_ids.shape[1],
                 "output_tokens": len(generated), "model_type": self.model.config.model_type,
-                "generation_parameters": {"do_sample": False, "max_new_tokens": 96,
+                "generation_parameters": {"do_sample": False, "max_new_tokens": max_new_tokens,
                                           "dtype": "bfloat16", "attention": "eager"}}

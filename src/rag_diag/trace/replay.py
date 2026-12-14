@@ -23,10 +23,10 @@ from rag_diag.storage.database import Store
 
 def fingerprint(directory: str) -> dict:
     root = Path(directory)
-    files = sorted(set(root.glob("*.safetensors")) | set(root.glob("*.json")) |
+    files = sorted(set(root.glob("*.safetensors")) | set(root.glob("*.bin")) | set(root.glob("*.json")) |
                    set(root.glob("*.txt")))
-    if not list(root.glob("*.safetensors")):
-        raise ValueError(f"No local safetensors weights in {root}")
+    if not list(root.glob("*.safetensors")) and not list(root.glob("*.bin")):
+        raise ValueError(f"No local model weights in {root}")
     checksums = {}
     for path in files:
         digest = hashlib.sha256()
@@ -41,7 +41,7 @@ def fingerprint(directory: str) -> dict:
 def demo(sample_path: Path, output: Path, embedding_model: str,
          generation_model: str, seed: int, k: int,
          baseline_only: bool = False, limit: int | None = None, *,
-         block_size: int | None = None) -> dict:
+         block_size: int | None = None, verifier_model=None, support_threshold=0.9) -> dict:
     if not torch.cuda.is_available():
         raise RuntimeError("This workflow requires CUDA for encoding, retrieval and generation")
     if k < 1 or (block_size is not None and block_size < k):
@@ -76,6 +76,9 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
                   "mode": "baseline" if baseline_only else "demo",
                   "split": sample.get("split", "legacy-demo"),
                   "question_ids": [q["id"] for q in questions], "limit": limit}
+    if verifier_model:
+        provenance["verifier"] = {"model": fingerprint(str(verifier_model)),
+                                  "support_threshold": support_threshold, "version": "question-support-v1"}
     (output / "manifest.json").write_text(json.dumps(provenance, indent=2) + "\n")
     print("Encoding passages and queries on CUDA...", flush=True)
     docs, queries = encode(passages, questions, embedding_model)
@@ -104,7 +107,8 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
         store.put("catalog", "catalog", {"passages": passages})
         store.put("manifest", "manifest", provenance)
         print("Loading local generation model on CUDA...", flush=True)
-        generator = Generator(generation_model)
+        generator = Generator(generation_model, verifier_model=verifier_model,
+                              support_threshold=support_threshold)
         summaries = []
 
         def run(qi: int, name: str, parent=None) -> str:

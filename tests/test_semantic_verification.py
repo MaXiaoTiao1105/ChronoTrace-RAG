@@ -1,0 +1,89 @@
+import json
+import unittest
+
+from rag_diag.diagnosis.semantic import QuestionAwareVerifier, check_items, scope_constraints
+from rag_diag.repair.controller import RepairController
+from rag_diag.diagnosis.fact_graph import build_fact_graph
+
+
+class Support:
+    def __init__(self, score=0.99):
+        self.value = score
+
+    def score(self, evidence, claims):
+        return [self.value for c in claims]
+
+
+class Store:
+    def put(self, *args):
+        pass
+
+
+class SemanticVerificationTest(unittest.TestCase):
+    def verifier(self, items, support=0.99, requirements=None):
+        replies = iter([{"requirements": requirements or ["number of award winners"]}, {"items": items}])
+        def audit(messages, tokens):
+            return {"answer": json.dumps(next(replies)), "messages": messages}
+        return QuestionAwareVerifier(audit, Support(support))
+
+    def test_conversion_must_not_change_or_drop_numbers(self):
+        for claim in ["There were 81 winners", "There were many winners"]:
+            with self.assertRaises(ValueError):
+                check_items(["winners"], "17", "How many won?", [{"id":0,"covered":True,"claim":claim}])
+
+    def test_all_question_requirements_must_be_accounted_for(self):
+        with self.assertRaises(ValueError):
+            check_items(["members", "branches"], "17", "How many?", [{"id":0,"covered":True,"claim":"17 members"}])
+
+    def test_missing_conjunct_cannot_pass_on_one_supported_claim(self):
+        v = self.verifier([{"id":0,"covered":True,"claim":"There are 17 branches"},
+                           {"id":1,"covered":False,"claim":""}], requirements=["branches", "members"])
+        result = v({"text":"How many branches and members?"}, {"text":"17 branches and 600 members"}, "17 branches")
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("missing_requested_field", result["reasons"])
+
+    def test_unsupported_relation_cannot_pass_on_matching_number(self):
+        v = self.verifier([{"id":0,"covered":True,"claim":"17 authors won the award"}], support=0.01)
+        result = v({"text":"How many authors won?"}, {"text":"17 nominated; 8 won."}, "17")
+        self.assertEqual(result["status"], "fail")
+
+    def test_fully_supported_complete_answer_passes(self):
+        v = self.verifier([{"id":0,"covered":True,"claim":"17 authors won the award"}])
+        result = v({"text":"How many authors won?"}, {"text":"17 authors won the award."}, "17")
+        self.assertEqual(result["status"], "pass")
+
+    def test_uncertain_or_invalid_score_is_review(self):
+        for value in [0.6, float("nan")]:
+            v = self.verifier([{"id":0,"covered":True,"claim":"17 authors won"}], support=value)
+            self.assertEqual(v({"text":"How many won?"}, {"text":"17 won"}, "17")["status"], "review")
+
+    def test_scope_constraints_check_asserted_values_not_target_selection(self):
+        self.assertEqual(scope_constraints("Nearly 820 books and 12 shelves.", "820 books", ["820 books"]), ["scope_not_preserved"])
+        self.assertEqual(scope_constraints("Nearly 820 books and 12 shelves.", "12 shelves", ["12 shelves"]), [])
+        self.assertEqual(scope_constraints("Up to 820 books.", "At most 820 books", ["At most 820 books"]), [])
+
+    def test_graph_mismatch_cannot_overwrite_semantically_supported_answer(self):
+        q = {"text":"How many authors won?"}
+        p = {"id":"a@2024-01-01", "text":"80 authors were nominated; 17 won."}
+        expected = build_fact_graph(q,p)
+        expected["values"] = ["80"]
+        def no_generation(*args):
+            self.fail("A supported answer must not be regenerated")
+        controller = RepairController(Store(), no_generation, verifier=lambda *a:{"status":"pass","reasons":[],"retryable":False})
+        result = controller.run({"question":q,"answer":"17", "context":[p],"expected_fact_graph":expected,"require_citation":False})
+        self.assertEqual(result["final_status"],"pass")
+        self.assertEqual(result["answer"],"17")
+        self.assertEqual(result["fact_check"]["graph_audit"]["status"],"fail")
+
+    def test_missing_applicable_context_cannot_pass(self):
+        q = {"text":"How many won?"}; p = {"id":"a@2024-01-01","text":"17 won."}
+        def no_calls(*args):
+            self.fail("Absent evidence must not reach a model")
+        result = RepairController(Store(), no_calls, verifier=no_calls).run({"question":q,"answer":"17",
+            "context":[],"expected_fact_graph":build_fact_graph(q,p),"require_citation":False})
+        self.assertEqual(result["final_status"],"review")
+        self.assertEqual(result["attempts"],[])
+
+
+if __name__ == "__main__":
+    unittest.main()

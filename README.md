@@ -156,3 +156,27 @@ PYTHONPATH=src python -m rag_diag.cli fact-check \
 保留范围词及数量级；歧义时保留完整图并复核。只对有唯一证据片段的情况提供
 抽取式兜底，不以整个段落当作答案凑齐全部数字。空答案、数量级冲突和多余数字不能通过。
 修复通过率表示事实图验收通过，错误接受率必须独立评分，不能由通过率推导。
+
+## 问题驱动的语义验收（可选）
+
+使用 `--verifier-model local/models/MiniCheck-Flan-T5-Large` 启用语义验收。
+Qwen 先仅根据问题列出请求字段，再将候选答案转换为完整陈述；本地
+[MiniCheck-Flan-T5-Large](https://huggingface.co/lytang/MiniCheck-Flan-T5-Large)
+通过 Transformers 检查新版原文是否支持每项陈述，输入格式遵循
+[MiniCheck](https://github.com/Liyan06/MiniCheck) 的公开推理协议。
+该流程不需要完整文档知识图谱，也不读取评测参考答案。
+
+```sh
+PYTHONPATH=src python -m rag_diag.cli verify-answers \
+  --database local/runs/source/trace.sqlite3 \
+  --output local/runs/semantic-check \
+  --generation-model local/models/Qwen2.5-3B-Instruct \
+  --verifier-model local/models/MiniCheck-Flan-T5-Large
+```
+
+默认只核验已保存的原始答案，不重新检索或生成；增加 `--repair` 可调用最多两次的
+修复闭环。`baseline` 和 `replay-faults` 也支持相同的模型选项。
+MiniCheck 分数不是已校准的正确率；`--support-threshold` 默认 0.9，必须在开发集
+评估误拒绝和错误放行后冻结。缺字段、无支持、输入超长或 JSON 转换失败均保留原因。
+语义模式禁用按图中单个数值直接改写答案的兜底，图检查结果仍作为审计证据保存。
+SQLite 保存请求字段、声明转换原始输出、支持分数、修复 prompt、全部候选和最终决定。

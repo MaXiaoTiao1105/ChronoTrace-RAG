@@ -31,11 +31,12 @@ class RepairController:
     Generation conflicts preserve context; citation fixes never call either callback.
     """
     def __init__(self, store, generate: Callable, apply_action: Callable | None = None,
-                 *, max_retries=MAX_RETRIES):
+                 *, max_retries=MAX_RETRIES, verifier=None):
         if not 0 <= max_retries <= MAX_RETRIES:
             raise ValueError("max_retries must be between zero and two")
         self.store, self.generate, self.apply_action = store, generate, apply_action
         self.max_retries = max_retries
+        self.verifier = verifier
 
     def run(self, request: dict) -> dict:
         state = dict(request)
@@ -44,7 +45,18 @@ class RepairController:
         state["run_id"] = root
         require_citation = state.get("require_citation", True)
         def validate(answer):
-            return validate_answer_graph(q, expected, answer, require_citation=require_citation)
+            graph_check = validate_answer_graph(q, expected, answer, require_citation=require_citation)
+            if self.verifier is None:
+                return graph_check
+            support = next((p for p in state.get("context", [])
+                if p.get("id") == expected.get("passage_id") and p.get("text") == expected.get("evidence_text")), None)
+            semantic = (self.verifier(q, support, answer) if support else
+                        {"status": "review", "reasons": ["applicable_evidence_missing"], "retryable": False})
+            status, reasons = semantic["status"], list(semantic["reasons"])
+            if require_citation and status == "pass" and graph_check["citation_check"]["status"] != "pass":
+                status, reasons = "review", ["unsupported_citation"]
+            return {**graph_check, "status": status, "reasons": reasons,
+                    "graph_audit": graph_check, "semantic": semantic}
         check = validate(state.get("answer", ""))
         attempts, answers = [], []
         # Retain the input even if the caller did not persist a run record.
@@ -60,6 +72,9 @@ class RepairController:
                 reasons = check["reasons"]
                 if structural in {"stale_index", "context_omission", "insufficient_evidence", "retrieval_miss"}:
                     cause = structural
+                elif self.verifier is not None:
+                    cause = ("citation_only" if reasons == ["unsupported_citation"] else
+                             "generation_conflict" if check["semantic"].get("retryable") else "insufficient_evidence")
                 elif reasons == ["unit_mismatch"] and not check["observed"].get("unit") and expected.get("answer_span"):
                     cause = "unit_only"
                 elif reasons == ["unsupported_citation"]:
@@ -102,7 +117,8 @@ class RepairController:
                                  "source_span": span, "prompt_version": "evidence-span-v1"}
                 else:
                     prompt = build_repair_prompt(q, expected, reasons, context=context,
-                                                 previous_answer=state.get("answer", ""))
+                                                 previous_answer=state.get("answer", ""),
+                                                 semantic_check=check.get("semantic"))
                     start = time.perf_counter()
                     generated = self.generate(q, context, prompt, "repair")
                     generation_time = time.perf_counter() - start

@@ -32,6 +32,8 @@ def main():
         command.add_argument("--seed", type=int, default=42)
         command.add_argument("--k", type=int, default=5)
         command.add_argument("--block-size", type=int, help="Stream document windows of this size")
+        command.add_argument("--verifier-model", help="Local MiniCheck-Flan-T5-Large directory (opt in)")
+        command.add_argument("--support-threshold", type=float, default=0.9)
     baseline.add_argument("--limit", type=int, help="First N questions for a development smoke run")
     retrieval = commands.add_parser("benchmark-retrieval", help="Compare exact retrieval under a CUDA budget")
     retrieval.add_argument("--sample", type=Path, required=True)
@@ -59,13 +61,29 @@ def main():
     faults.add_argument("--cases", type=Path, required=True, help="JSON case list with repo-relative paths")
     faults.add_argument("--generation-model", type=Path, required=True)
     faults.add_argument("--output", type=Path, required=True, help="New experiment directory")
+    faults.add_argument("--verifier-model", help="Local MiniCheck-Flan-T5-Large directory (opt in)")
+    faults.add_argument("--support-threshold", type=float, default=0.9)
+    verify = commands.add_parser("verify-answers", help="Verify saved original answers without reference labels")
+    verify.add_argument("--database", type=Path, required=True)
+    verify.add_argument("--output", type=Path, required=True)
+    verify.add_argument("--generation-model", required=True)
+    verify.add_argument("--verifier-model", required=True)
+    verify.add_argument("--support-threshold", type=float, default=0.9)
+    verify.add_argument("--offset", type=int, default=0)
+    verify.add_argument("--limit", type=int)
+    verify.add_argument("--repair", action="store_true", help="Repair only after the new checks identify an error")
     score = commands.add_parser("score-answer", help="Compare a short answer with its reference")
     for field in ("question", "answer", "reference"):
         score.add_argument("--" + field, required=True)
     metrics = commands.add_parser("repair-metrics", help="Aggregate repair evidence from SQLite")
     metrics.add_argument("--database", type=Path, required=True)
     args = parser.parse_args()
-    if args.command == "repair-metrics":
+    if args.command == "verify-answers":
+        from rag_diag.trace.verification import verify_saved
+        result = verify_saved(args.database, args.output, args.generation_model, args.verifier_model,
+                              offset=args.offset, limit=args.limit, repair=args.repair,
+                              support_threshold=args.support_threshold)
+    elif args.command == "repair-metrics":
         from rag_diag.evaluation.repair_metrics import summarize_repair_records
         from rag_diag.storage.database import Store
         store = Store(args.database, read_only=True)
@@ -88,10 +106,12 @@ def main():
         result = demo(args.sample, args.output, args.embedding_model,
                       args.generation_model, args.seed, args.k,
                       baseline_only=args.command == "baseline", limit=getattr(args, "limit", None),
-                      block_size=args.block_size)
+                      block_size=args.block_size, verifier_model=args.verifier_model,
+                      support_threshold=args.support_threshold)
     elif args.command == "replay-faults":
         from rag_diag.faults.replay import replay_faults
-        result = replay_faults(args.cases, args.generation_model, args.output)
+        result = replay_faults(args.cases, args.generation_model, args.output,
+                               verifier_model=args.verifier_model, support_threshold=args.support_threshold)
     elif args.command == "benchmark-retrieval":
         from rag_diag.trace.retrieval_benchmark import benchmark
         result = benchmark(args.sample, args.output, args.embedding_model, seed=args.seed, k=args.k,
