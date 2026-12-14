@@ -61,7 +61,7 @@ class Generator:
         """Bounded structured checks; keep the exact prompts and raw output."""
         start = time.perf_counter()
         result = self.generate_messages(messages, [], max_new_tokens=max_new_tokens,
-                                        prompt_version="question-support-v1")
+                                        prompt_version="question-support-v2")
         result["generation_time"] = time.perf_counter() - start
         return result
 

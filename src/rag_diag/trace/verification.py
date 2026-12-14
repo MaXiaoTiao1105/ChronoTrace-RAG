@@ -37,7 +37,7 @@ def verify_saved(database: Path, output: Path, generation_model: str, verifier_m
                     "source_run_ids": [r["id"] for r in rows], "offset": offset, "limit": limit,
                     "generation_model": fingerprint(generation_model), "verifier_model": fingerprint(verifier_model),
                     "support_threshold": support_threshold, "repair": repair, "seed": 42,
-                    "verifier_version": "question-support-v1"}
+                    "verifier_version": "question-support-v2"}
         (output/"manifest.json").write_text(json.dumps(manifest, indent=2))
         store = Store(output/"trace.sqlite3")
         summaries = []

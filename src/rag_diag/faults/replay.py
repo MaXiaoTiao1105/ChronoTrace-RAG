@@ -220,7 +220,7 @@ def replay_faults(cases_path: Path, model_path: Path, output: Path, *, verifier_
     }
     if verifier_model:
         manifest["verifier"] = {"model": fingerprint(str(verifier_model)),
-                                "support_threshold": support_threshold, "version": "question-support-v1"}
+                                "support_threshold": support_threshold, "version": "question-support-v2"}
     generator = Generator(str(model_path), verifier_model=verifier_model, support_threshold=support_threshold)
     summary = {}
     labels = {}

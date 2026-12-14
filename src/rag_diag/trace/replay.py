@@ -78,7 +78,7 @@ def demo(sample_path: Path, output: Path, embedding_model: str,
                   "question_ids": [q["id"] for q in questions], "limit": limit}
     if verifier_model:
         provenance["verifier"] = {"model": fingerprint(str(verifier_model)),
-                                  "support_threshold": support_threshold, "version": "question-support-v1"}
+                                  "support_threshold": support_threshold, "version": "question-support-v2"}
     (output / "manifest.json").write_text(json.dumps(provenance, indent=2) + "\n")
     print("Encoding passages and queries on CUDA...", flush=True)
     docs, queries = encode(passages, questions, embedding_model)
