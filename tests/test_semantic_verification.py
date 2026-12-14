@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from rag_diag.diagnosis.semantic import QuestionAwareVerifier, check_items, scope_constraints
+from rag_diag.diagnosis.semantic import QuestionAwareVerifier, check_items, scope_constraints, parse_object
 from rag_diag.repair.controller import RepairController
 from rag_diag.diagnosis.fact_graph import build_fact_graph
 
@@ -20,6 +20,11 @@ class Store:
 
 
 class SemanticVerificationTest(unittest.TestCase):
+    def test_json_array_normalization_preserves_items(self):
+        items = [{"id":0,"covered":True,"claim":"17 authors won"}]
+        self.assertEqual(parse_object(json.dumps(items)), {"items":items})
+        self.assertEqual(parse_object('["winners"]'), {"requirements":["winners"]})
+
     def verifier(self, items, support=0.99, requirements=None):
         replies = iter([{"requirements": requirements or ["number of award winners"]}, {"items": items}])
         def audit(messages, tokens):

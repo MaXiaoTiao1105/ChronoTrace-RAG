@@ -38,6 +38,9 @@ def claim_messages(question: dict, requirements: list[str], answer: str) -> list
 def parse_object(text: str) -> dict:
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
     value = json.loads(text)
+    if isinstance(value, list):
+        # Normalize a root array without repairing its semantic content.
+        value = {"requirements" if all(isinstance(v, str) for v in value) else "items": value}
     if not isinstance(value, dict):
         raise ValueError("Expected a JSON object")
     return value
@@ -164,7 +167,9 @@ class QuestionAwareVerifier:
             if missing:
                 result.update(status="fail", reasons=["missing_requested_field"], missing=missing, retryable=True)
             if claims:
-                scores = self.support.score(passage["text"], claims)
+                evidence = (passage.get("title", "") + "\n" + passage["text"]).strip()
+                result["support_input"] = evidence
+                scores = self.support.score(evidence, claims)
                 result["support_scores"] = scores
                 if len(scores) != len(claims):
                     raise ValueError("Missing support scores")
