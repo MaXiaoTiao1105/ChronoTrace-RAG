@@ -136,8 +136,10 @@ def investigate_and_propose(store, instruction, *, run_id=None, doc_id=None, gen
                                "elapsed_ms": (time.perf_counter() - start) * 1000, "evidence_refs": refs})
         return output
 
+    related_run_ids = {run_id} if run_id else set()
     if doc_id:
         requests = call(query_document_impact, doc_id=doc_id)["requests"]
+        related_run_ids = {request["run_id"] for request in requests}
         # Target the most recent affected request, without applying older changes in bulk.
         run_id = next((r["run_id"] for r in reversed(requests) if r["diagnosis"]["cause"] in ACTIONS),
                       requests[-1]["run_id"] if requests else None)
@@ -160,19 +162,26 @@ def investigate_and_propose(store, instruction, *, run_id=None, doc_id=None, gen
         except (KeyError, ValueError, TypeError, RuntimeError) as error:
             audit["tool_plan"]["fallback"] = str(error)
         audit["tool_plan"]["elapsed_ms"] = (time.perf_counter() - start) * 1000
-    for tool in dict.fromkeys([*order, *STAGES]):
+    for tool in dict.fromkeys([*order, *STAGES, list_incidents]):
         if tool in STAGES:
             if tool == get_index_snapshot and "question" in state:
                 continue
             state.update(call(tool, run_id=run_id))
         elif tool == list_incidents:
-            call(tool)
+            incidents = call(tool)
         else:
             if "question" not in state:
                 state.update(call(get_index_snapshot, run_id=run_id))
             target = doc_id or (state.get("question") or {}).get("doc_id")
             if target and not doc_id:
                 call(tool, doc_id=target)
+    incident_fields = ("incident_id", "affected_run_ids", "trigger_change", "suggested_action")
+    audit["related_incidents"] = [
+        {field: incident[field] for field in incident_fields}
+        for incident in incidents
+        if related_run_ids.intersection(incident["affected_run_ids"])
+        or (doc_id and incident["trigger_change"].get("doc_id") == doc_id)
+    ]
     audit.update(run_id=run_id, doc_id=(state.get("question") or {}).get("doc_id", doc_id), **_propose(state))
     audit["applied"] = False
     if apply and audit.get("proposal"):
