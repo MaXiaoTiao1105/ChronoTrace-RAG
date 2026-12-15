@@ -57,6 +57,17 @@ def main():
     impact.add_argument("--database", type=Path, required=True)
     impact.add_argument("--doc-id", required=True)
     impact.add_argument("--version", help="Applicable snapshot date (YYYY-MM-DD)")
+    triage = commands.add_parser("agent-triage", help="Investigate a request or document")
+    triage.add_argument("--database", type=Path, required=True)
+    triage.add_argument("--instruction", required=True)
+    target = triage.add_mutually_exclusive_group(required=True)
+    target.add_argument("--run-id")
+    target.add_argument("--doc-id")
+    execution = triage.add_mutually_exclusive_group()
+    execution.add_argument("--dry-run", action="store_true")
+    execution.add_argument("--apply", action="store_true")
+    triage.add_argument("--mode", choices=["offline", "llm"], default="offline")
+    triage.add_argument("--generation-model", help="Local model directory for LLM tool selection")
     incidents = commands.add_parser("incidents", help="Group anomalies by observed change")
     incidents.add_argument("--database", type=Path, required=True)
     diagnose.add_argument("--semantic", action="store_true", help="Use saved MiniCheck verification")
@@ -140,9 +151,19 @@ def main():
         from rag_diag.storage.database import Store
         if not args.database.is_file():
             parser.error("Database does not exist")
-        store = Store(args.database, read_only=True)
+        store = Store(args.database, read_only=args.command != "agent-triage")
         try:
-            if args.command == "incidents":
+            if args.command == "agent-triage":
+                from rag_diag.diagnosis.agent import investigate_and_propose
+                generator = None
+                if args.mode == "llm":
+                    if not args.generation_model:
+                        parser.error("LLM triage requires --generation-model")
+                    from rag_diag.generation.client import Generator
+                    generator = Generator(args.generation_model)
+                result = investigate_and_propose(store, args.instruction, run_id=args.run_id, doc_id=args.doc_id,
+                                                 generator=generator, apply=args.apply)
+            elif args.command == "incidents":
                 from rag_diag.diagnosis.incidents import consolidate_incidents
                 result = consolidate_incidents(store)
             elif args.command == "impact":
