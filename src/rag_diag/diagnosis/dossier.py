@@ -61,10 +61,29 @@ def build_dossier(store, doc_id):
             affected.append({k: request[k] for k in ("run_id", "question_id", "question", "as_of", "diagnosis")})
             pairs[rid] = {"question_id": request["question_id"], "before": _outcome(runs[rid], cause), "after": []}
     controls = {}
+    action_by_id = {a["id"]: a for a in actions}
+    # Older replays link only the post-change control to the repair.
+    prior = {}
     for rid, record in runs.items():
         parent = record["parent_id"]
         stage = record["payload"].get("replay_stage")
-        qid = record["payload"]["question"].get("id")
+        run = record["payload"]
+        qid = run["question"].get("id")
+        identity = (run.get("catalog_id"), qid, run["question"].get("as_of"))
+        if not parent:
+            prior[identity, run.get("index_version")] = record
+        if not stage and parent in origins:
+            action = action_by_id[parent]
+            origin = origins[parent]
+            if action.get("rollback_index") and run.get("index_version") == action["rollback_index"]:
+                continue
+            if (origin in requests and qid != requests[origin]["question_id"]
+                    and action.get("to_index") == run.get("index_version")):
+                before = prior.get((identity, action.get("from_index")))
+                if before:
+                    controls[parent, qid] = {"question_id": qid, "repair_id": parent,
+                                             "before": _outcome(before), "after": _outcome(record)}
+                continue
         if parent in origins and stage in ("control_before", "control_after"):
             control = controls.setdefault((parent, qid), {"question_id": qid, "repair_id": parent})
             control[stage.removeprefix("control_")] = _outcome(record)

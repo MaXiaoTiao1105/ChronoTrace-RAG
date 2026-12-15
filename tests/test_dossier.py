@@ -25,3 +25,15 @@ def test_document_dossier(db, tmp_path, monkeypatch, capsys):
 def test_no_synthetic_outcomes(db):
     assert build_dossier(db, "d")["comparisons"]["affected"][0]["after"] == []
     assert not build_dossier(db, "absent")["actions"]
+
+
+def test_legacy_pair_requires_matching_index_and_question(db):
+    db.put("fix", "repair", {"from_index": "old", "to_index": "new", "rollback_index": "old"}, "r")
+    db.put("after", "run", CURRENT, "fix")
+    db.put("undo", "run", RUN, "fix")
+    question = {**RUN["question"], "id": "stable", "doc_id": "other"}
+    db.put("before-control", "run", {**RUN, "question": question})
+    db.put("after-control", "run", {**RUN, "question": question, "index_version": "new"}, "fix")
+    pairs = build_dossier(db, "d")["comparisons"]
+    assert [p["record_id"] for p in pairs["affected"][0]["after"]] == ["after"]
+    assert pairs["stable_controls"][0]["before"]["record_id"] == "before-control"
