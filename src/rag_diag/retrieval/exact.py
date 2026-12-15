@@ -59,6 +59,48 @@ def _block_topk(scores: torch.Tensor, k: int) -> tuple[torch.Tensor, torch.Tenso
     return values.gather(1, order), columns.gather(1, order)
 
 
+def _overlapped_blocks(vectors, dates, width, target, precision, timings):
+    compute = torch.cuda.current_stream(target)
+    transfer = torch.cuda.Stream(device=target)
+    width = min(width, len(vectors))
+    slots = min(2, (len(vectors) + width - 1) // width)
+    host = [(torch.empty((width, vectors.shape[1]), dtype=precision, pin_memory=True),
+             torch.empty(width, dtype=dates.dtype, pin_memory=True)) for _ in range(slots)]
+    buffers = [(torch.empty_like(data, device=target), torch.empty_like(days, device=target))
+               for data, days in host]
+    ready = [torch.cuda.Event() for _ in host]
+    consumed = [torch.cuda.Event() for _ in host]
+    transfer.wait_stream(compute)
+
+    def stage(start, slot):
+        stop = min(start + width, len(vectors))
+        count = stop - start
+        data, days = host[slot]
+        if start >= slots * width:
+            ready[slot].synchronize()
+        data[:count].copy_(vectors[start:stop])
+        days[:count].copy_(dates[start:stop])
+        block, block_days = buffers[slot]
+        with torch.cuda.stream(transfer):
+            if start >= slots * width:
+                transfer.wait_event(consumed[slot])
+            with timings.measure("transfer"):
+                block[:count].copy_(data[:count], non_blocking=True)
+                block_days[:count].copy_(days[:count], non_blocking=True)
+            ready[slot].record()
+        return block[:count], block_days[:count]
+
+    staged = stage(0, 0)
+    for number, start in enumerate(range(0, len(vectors), width)):
+        slot = number % slots
+        compute.wait_event(ready[slot])
+        block, block_days = staged
+        if start + width < len(vectors):
+            staged = stage(start + width, (slot + 1) % slots)
+        yield start, block, block_days
+        consumed[slot].record(compute)
+
+
 class ExactIndex:
     """Prepare one corpus in ID order, keeping document vectors in host memory.
 
@@ -85,7 +127,8 @@ class ExactIndex:
     @torch.inference_mode()
     def search(self, queries: torch.Tensor, as_of: list[str | None], k: int = 5, *,
                block_size: int | None = None, device: str = "cuda",
-               profile_cuda: bool = False) -> SearchResult:
+               profile_cuda: bool = False, overlap: bool = False,
+               dtype: str = "fp32") -> SearchResult:
         """Return one ranked candidate list per query and optional CUDA timings."""
         if k < 1 or (block_size is not None and block_size < k):
             raise ValueError("Require k >= 1 and block size >= k")
@@ -93,6 +136,11 @@ class ExactIndex:
                 or queries.dtype != torch.float32):
             raise ValueError("Expected one FP32 query vector and date per query")
         target = torch.device(device)
+        if dtype not in ("fp32", "fp16"):
+            raise ValueError("dtype must be fp32 or fp16")
+        if overlap and (target.type != "cuda" or block_size is None):
+            raise ValueError("overlap requires CUDA and a block size")
+        precision = torch.float32 if dtype == "fp32" else torch.float16
         if profile_cuda and target.type != "cuda":
             raise ValueError("CUDA timings require a CUDA device")
         if not self.passages or not as_of:
@@ -103,20 +151,28 @@ class ExactIndex:
                              dtype=torch.int32)
         block_size = block_size or len(self.passages)
         timings = _CudaTimings(profile_cuda)
-        with torch.cuda.device(target) if target.type == "cuda" else nullcontext():
-            with timings.measure("transfer"):
-                queries = queries.to(target, non_blocking=True)
-                dates = dates.to(target, non_blocking=True)
-            best_scores = best_rows = None
+
+        def serial_blocks():
             for start in range(0, len(self.passages), block_size):
                 stop = min(start + block_size, len(self.passages))
                 with timings.measure("transfer"):
-                    block = self.vectors[start:stop].to(target, non_blocking=True)
+                    block = self.vectors[start:stop].to(precision).to(target, non_blocking=True)
                     block_dates = self.dates[start:stop].to(target, non_blocking=True)
+                yield start, block, block_dates
+                del block, block_dates
+
+        with torch.cuda.device(target) if target.type == "cuda" else nullcontext():
+            with timings.measure("transfer"):
+                queries = queries.to(precision).to(target, non_blocking=True)
+                dates = dates.to(target, non_blocking=True)
+            best_scores = best_rows = None
+            blocks = (_overlapped_blocks(self.vectors, self.dates, block_size, target, precision, timings)
+                      if overlap else serial_blocks())
+            for start, block, block_dates in blocks:
                 with timings.measure("compute"):
                     scores = queries @ block.T
                     scores.masked_fill_(block_dates[None, :] > dates[:, None], -torch.inf)
-                    local_scores, local_rows = _block_topk(scores, min(k, stop - start))
+                    local_scores, local_rows = _block_topk(scores, min(k, block.shape[0]))
                     local_rows.add_(start)
                 del block, block_dates, scores
                 if best_scores is None:

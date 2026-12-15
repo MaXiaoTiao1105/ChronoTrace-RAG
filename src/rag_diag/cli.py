@@ -46,6 +46,15 @@ def main():
     retrieval.add_argument("--stress-rows", type=int, nargs="*", default=[])
     retrieval.add_argument("--budget-mib", type=int, default=256)
     retrieval.add_argument("--repeats", type=int, default=30)
+    e2e = commands.add_parser("benchmark-e2e-check", help="Trace version faults with matching full and blocked retrieval")
+    e2e.add_argument("--source", type=Path, required=True, help="Run directory with manifest and saved vectors")
+    e2e.add_argument("--sample", type=Path, required=True)
+    e2e.add_argument("--question-id", required=True)
+    e2e.add_argument("--output", type=Path, required=True)
+    e2e.add_argument("--generation-model", required=True)
+    e2e.add_argument("--block-size", type=int, required=True)
+    e2e.add_argument("--verifier-model")
+    e2e.add_argument("--support-threshold", type=float, default=0.8)
     inspect = commands.add_parser("inspect", help="Read one recorded run or diagnosis")
     inspect.add_argument("--database", type=Path, required=True)
     inspect.add_argument("--id", required=True)
@@ -145,6 +154,11 @@ def main():
         result = replay_faults(args.cases, args.generation_model, args.output,
                                generation_fault_mode=args.generation_fault_mode,
                                verifier_model=args.verifier_model, support_threshold=args.support_threshold)
+    elif args.command == "benchmark-e2e-check":
+        from rag_diag.trace.retrieval_benchmark import benchmark_e2e
+        result = benchmark_e2e(args.source, args.sample, args.question_id, args.output,
+                               args.generation_model, args.block_size, verifier_model=args.verifier_model,
+                               support_threshold=args.support_threshold)
     elif args.command == "benchmark-retrieval":
         from rag_diag.trace.retrieval_benchmark import benchmark
         result = benchmark(args.sample, args.output, args.embedding_model, seed=args.seed, k=args.k,
