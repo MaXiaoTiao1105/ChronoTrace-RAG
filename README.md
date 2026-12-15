@@ -89,6 +89,51 @@ PYTHONPATH=src python -m rag_diag.cli impact \
   --doc-id 10056215 --version 2024-07-01
 ```
 
+### 告警归并、处置和文档档案
+
+安装项目后可以使用 `chronotrace`。从源码运行时可将其替换为
+`PYTHONPATH=src python -m rag_diag.cli`。以下命令使用已有的回放库。
+先从 `impact` 的输出选择请求 ID，再替换示例中的 `RUN_ID`。
+
+```sh
+DB=local/runs/interactive-replay/trace.sqlite3
+chronotrace impact --database "$DB" --doc-id 10056215
+chronotrace incidents --database "$DB"
+chronotrace agent-triage --database "$DB" --instruction "请按新规定回答" --doc-id 10056215 --dry-run
+chronotrace agent-triage --database "$DB" --instruction "请按新规定回答" --run-id RUN_ID --apply
+chronotrace dossier --database "$DB" --doc-id 10056215
+```
+
+- `impact --version YYYY-MM-DD` 按提问日期对应的适用快照筛选。
+  `incidents` 按文档和版本变化、上下文选择或退化提示词版本归并异常。
+- 智能体默认离线预演。指定文档时优先调查最近一条异常请求，无异常时取最后一条请求。
+  加上 `--mode llm --generation-model local/models/Qwen2.5-3B-Instruct` 可在 CUDA 上让本地模型选择只读工具。
+  两种模式都检查索引、候选、上下文、回答与引用，缺证据时返回 `insufficient_evidence`。
+  预演也会写入 `agent_investigation`，记录工具参数、结果、耗时和证据引用。
+- `--apply` 将处置限定在该请求，写入新索引快照、恢复后的上下文或提示词版本，保留回滚指针。
+  原始请求始终保留。处置本身不生成新答案。索引通过归档向量按行重组，
+  仅替换目标文档映射。旧库缺失向量文件或行映射时会返回 `review_reason`。
+- `dossier` 把差异、问题、告警、操作和成对复测写入 SQLite。
+  档案保留诊断和事实检查结果，缺少复测时不推断修复成功。
+
+`replay-faults` 默认在生成后模拟替换答案，记录 `simulated_output_replacement` 和原始输出。
+下列命令使用退化提示词引入上一版条款，保留模型实际输出，随后恢复
+`snapshot-qa-v4` 并重新生成。是否真的产生过期回答取决于模型表现。
+
+```sh
+chronotrace replay-faults --cases local/tests/dev_fault_cases.json \
+  --generation-model local/models/Qwen2.5-3B-Instruct \
+  --generation-fault-mode prompt-regression --output local/runs/regression
+```
+
+加上 `--verifier-model local/models/MiniCheck-Flan-T5-Large` 会保存核验记录。
+用 `chronotrace diagnose --database "$DB" --id RUN_ID --semantic` 读取已保存的核验。
+结构与数字规则优先。语义分支要求最新版原文匹配、核验失败且存在支持分数不高于
+0.1 的未获支持声明。`impact`、归并和调查会使用库中已有的核验记录。
+
+在装有项目依赖和 pytest 的环境中可运行 `PYTHONPATH=src python -m pytest -q tests`。
+CPU 测试使用小型向量和生成器替身，无需下载模型。
+
 单独检查一个回答是否符合事实图。
 
 ```sh
