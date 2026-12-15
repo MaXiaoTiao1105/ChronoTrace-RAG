@@ -4,7 +4,6 @@ import re
 import time
 
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
 from rag_diag.repair.prompt import build_repair_prompt
 
 from rag_diag.generation.prompts import PROMPT_VERSION, instruction_for
@@ -45,6 +44,8 @@ def build_messages(question: dict, context: list[dict], mode: str, *,
 
 class Generator:
     def __init__(self, path: str, *, verifier_model=None, support_threshold=0.9):
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
         self.tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)
         if not self.tokenizer.chat_template:
             raise ValueError("Use an instruction model with its official chat template")

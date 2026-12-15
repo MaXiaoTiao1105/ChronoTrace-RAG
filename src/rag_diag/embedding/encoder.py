@@ -1,10 +1,11 @@
 """BGE inference using the model card's CLS pooling and normalization."""
 
 import torch
-from transformers import AutoModel, AutoTokenizer
 
 
 def encode(passages: list[dict], questions: list[dict], model_path: str) -> tuple:
+    from transformers import AutoModel, AutoTokenizer
+
     tokenizer = AutoTokenizer.from_pretrained(model_path, local_files_only=True)
     model = AutoModel.from_pretrained(model_path, local_files_only=True).to("cuda").eval()
     texts = [p["text"] for p in passages] + [
