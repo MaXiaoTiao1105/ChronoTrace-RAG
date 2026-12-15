@@ -82,3 +82,18 @@ def build_repair_prompt(
         {"role": "system", "content": instruction},
         {"role": "user", "content": question.get("text", "")},
     ]
+
+
+def rollback_prompt(store, run_id):
+    """Restore the known good version for this request and preserve the inverse."""
+    import uuid
+    from rag_diag.generation.prompts import PROMPT_VERSION, STALE_BIAS
+
+    run = store.get(run_id)
+    if run.get("prompt_version") != STALE_BIAS:
+        raise ValueError("No registered rollback for this prompt version")
+    action = {"action": "rollback_prompt", "doc_id": run["question"]["doc_id"],
+              "from_prompt_version": STALE_BIAS, "prompt_version": PROMPT_VERSION,
+              "rollback_prompt_version": STALE_BIAS, "rollback_id": "rollback-" + uuid.uuid4().hex}
+    store.put(action["rollback_id"], "rollback", action, run_id)
+    return action

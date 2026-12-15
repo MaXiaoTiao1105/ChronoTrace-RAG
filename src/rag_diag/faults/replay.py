@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 import uuid
@@ -18,7 +19,9 @@ from rag_diag.retrieval.exact import ExactIndex
 from rag_diag.retrieval.full_matrix import select_context
 from rag_diag.storage.database import Store
 from rag_diag.trace.replay import fingerprint
-from rag_diag.repair.controller import plan_repair
+from rag_diag.generation.prompts import STALE_BIAS
+from rag_diag.repair.index_ops import load_index, partial_rebuild_index, rollback_index
+from rag_diag.repair.prompt import rollback_prompt
 
 
 def digest(path):
@@ -52,9 +55,10 @@ def load(source, sample_path):
 
 def record(store, catalog, catalog_id, index, index_id, query, question, generator, k, *,
            drop_current=False, direct_support=None, stale_reply=None, parent=None,
-           mode="exact-id", repair_attempt=0, repair_reason=None):
+           mode="exact-id", repair_attempt=0, repair_reason=None, previous=None,
+           prompt_version=None, stage=None, device="cuda"):
     start = time.perf_counter()
-    candidates = index.search(query.unsqueeze(0), [question["as_of"]], k).candidates[0]
+    candidates = index.search(query.unsqueeze(0), [question["as_of"]], k, device=device).candidates[0]
     context = select_context(candidates, index.passages, question["as_of"], question["doc_id"])
     if drop_current:
         expected = max((p for p in catalog if p["doc_id"] == question["doc_id"]
@@ -73,12 +77,14 @@ def record(store, catalog, catalog_id, index, index_id, query, question, generat
                     and p["snapshot_date"] <= question["as_of"]),
                    key=lambda p: p["snapshot_date"])
     if repair_reason is None:
-        raw = generator.answer(question, context, mode=mode)
+        options = {"prompt_version": prompt_version, "previous": previous} if prompt_version else {}
+        raw = generator.answer(question, context, mode=mode, **options)
     else:
         raw = generator.repair_answer(
             question, context, build_fact_graph(question, expected), repair_reason,
             ["[2024-09-01]", "[doc_id@date]", "[full passage ID]"])
-    torch.cuda.synchronize()
+    if device == "cuda":
+        torch.cuda.synchronize()
     answer = raw.copy()
     if stale_reply is not None:
         # Simulate a stale answer after real generation. Keep the original model
@@ -100,13 +106,22 @@ def record(store, catalog, catalog_id, index, index_id, query, question, generat
                 "total_seconds": time.perf_counter() - start,
                 "repair_attempt": repair_attempt, "attempt": repair_attempt,
                 "repair_reason": repair_reason, "retry_reason": repair_reason}
+    evidence["replay_stage"] = stage
+    if stale_reply is not None:
+        evidence["injection_mode"] = "simulated_output_replacement"
+    elif prompt_version == STALE_BIAS:
+        evidence.update(injection_mode="prompt_regression", previous_passage_id=previous["id"])
     evidence["generation_seconds"] = evidence["total_seconds"] - retrieval_seconds
     evidence["generation_time"] = evidence["generation_seconds"]
     evidence["fact_graph_expected"] = build_fact_graph(question, expected)
     evidence["fact_check"] = validate_answer_graph(
         question, evidence["fact_graph_expected"], evidence["answer"], evidence.get("cited_passage_ids"))
     store.put(rid, "run", evidence, parent)
-    diagnosis = diagnose(evidence, catalog)
+    check = None
+    if getattr(generator, "verifier", None) and any(p["id"] == expected["id"] for p in context):
+        check = generator.verifier(question, expected, evidence["answer"])
+        store.put("verification-" + rid, "answer_verification", check, rid)
+    diagnosis = diagnose(evidence, catalog, semantic_result=check)
     store.put(f"diagnosis-{rid}", "diagnosis", diagnosis, rid)
     output_rule = diagnose_output(evidence)
     store.put(f"output-check-{rid}", "diagnosis_output_only", output_rule, rid)
@@ -118,7 +133,7 @@ def record(store, catalog, catalog_id, index, index_id, query, question, generat
             "fact_reasons": evidence["fact_check"]["reasons"]}
 
 
-def replay_case(store, generator, case):
+def replay_case(store, generator, case, *, generation_fault_mode="simulated", device="cuda"):
     qid = case["question_id"]
     catalog, questions, queries, docs, provenance = load(Path(case["source"]), Path(case["sample"]))
     catalog_id = f"{qid}-catalog"
@@ -130,8 +145,15 @@ def replay_case(store, generator, case):
                 or p["snapshot_date"] < current["snapshot_date"]]
     new, old = ExactIndex(docs, catalog), ExactIndex(docs[retained], [catalog[i] for i in retained])
     new_id, old_id = f"{qid}-current-index", f"{qid}-outdated-index"
+    vector_file = "vectors-" + provenance["vectors_sha256"] + ".pt"
+    destination = store.path.parent / vector_file
+    if not destination.exists():
+        shutil.copyfile(Path(case["source"]) / "vectors.pt", destination)
+    positions = {p["id"]: i for i, p in enumerate(catalog)}
     for index, index_id in ((new, new_id), (old, old_id)):
-        store.put(index_id, "index", {**provenance, "passages": index.passages}, "manifest")
+        store.put(index_id, "index", {**provenance, "passages": index.passages,
+                                      "vector_file": vector_file,
+                                      "vector_rows": [positions[p["id"]] for p in index.passages]}, "manifest")
 
     experiment = {}
     labels = {}
@@ -139,19 +161,19 @@ def replay_case(store, generator, case):
     def run(stage, title, index, index_id, query_id=qid, parent=None, **changes):
         print(f"\n[{query_id}] {title}", flush=True)
         result = record(store, catalog, catalog_id, index, index_id, queries[query_id],
-                        questions[query_id], generator, provenance["k"], parent=parent, **changes)
+                        questions[query_id], generator, provenance["k"], parent=parent, stage=stage, device=device, **changes)
         experiment[stage] = result
         print(f"  上下文  {', '.join(result['context']) or '空'}", flush=True)
         print(f"  回答    {result['answer']}", flush=True)
         print(f"  诊断    {result['cause']}    请求 {result['run_id']}", flush=True)
         return result
 
-    def repair_fault(stage, faulty, *, index, index_id, support=None):
+    def repair_fault(stage, faulty, *, index, index_id):
         from rag_diag.repair.runtime import repair_run
 
         def retrieve_new():
             candidates = index.search(queries[qid].unsqueeze(0), [question["as_of"]],
-                                      provenance["k"]).candidates[0]
+                                      provenance["k"], device=device).candidates[0]
             return candidates, select_context(candidates, index.passages, question["as_of"], question["doc_id"])
 
         result = repair_run(store, faulty["run_id"], catalog, generator,
@@ -165,42 +187,59 @@ def replay_case(store, generator, case):
     run("normal", "正常回答", new, new_id)
     index_fault = run("index_fault", "故障一 · 使用旧索引", old, old_id)
     context_fault = run("context_fault", "故障二 · 丢弃新版段落", new, new_id, drop_current=True)
-    generation_fault = run("generation_fault", "故障三 · 生成后模拟旧答案", new, new_id,
-                           stale_reply=index_fault["answer"])
+    regression = generation_fault_mode == "prompt-regression"
+    if regression:
+        previous = max((p for p in catalog if p["doc_id"] == question["doc_id"]
+                        and p["snapshot_date"] < current["snapshot_date"]),
+                       key=lambda p: p["snapshot_date"], default=None)
+        if not previous:
+            raise ValueError("Prompt regression requires an older snapshot")
+        generation_fault = run("generation_fault", "故障三 · 退化提示词生成", new, new_id,
+                               prompt_version=STALE_BIAS, previous=previous)
+    else:
+        generation_fault = run("generation_fault", "故障三 · 生成后模拟旧答案", new, new_id,
+                               stale_reply=index_fault["answer"])
     labels[index_fault["run_id"]] = "stale_index"
     labels[context_fault["run_id"]] = "context_omission"
-    labels[generation_fault["run_id"]] = "simulated_stale_generation_output"
+    labels[generation_fault["run_id"]] = ("prompt_regression" if regression
+                                          else "simulated_stale_generation_output")
 
-    # Drive the same closed loop for every injected fault.  Retrieval/context
-    # faults are repaired by restoring the current index or passage; generation
-    # faults keep the repaired context and only regenerate the answer.
     support = next(p for p in catalog if p["id"] == case["support_id"])
-    repair_fault("index_fault", index_fault, index=new, index_id=new_id, support=support)
-    repair_fault("context_fault", context_fault, index=new, index_id=new_id, support=support)
-    repair_fault("generation_fault", generation_fault, index=new, index_id=new_id, support=support)
-
-    action = f"{qid}-repair"
-    store.put(action, "repair", {"action": "restore the updated document's index rows",
-                                "document": question["doc_id"], "from_index": old_id,
-                                "to_index": new_id, "rollback_index": old_id}, index_fault["run_id"])
     if support["id"] != current["id"]:
         raise ValueError(f"Repair passage does not match the applicable version for {qid}")
-    run("index_fix_index_fault", "修复旧索引", new, new_id, parent=action)
-    run("index_fix_context_fault", "对丢段故障也换回新索引", new, new_id,
+    rebuilt = partial_rebuild_index(store, old_id, question["doc_id"], catalog_id=catalog_id,
+                                    run_id=index_fault["run_id"])
+    action, fixed_id = rebuilt["repair_id"], rebuilt["index_version"]
+    fixed = load_index(store, fixed_id)
+    repair_fault("index_fault", index_fault, index=fixed, index_id=fixed_id)
+    repair_fault("context_fault", context_fault, index=new, index_id=new_id)
+    repair_fault("generation_fault", generation_fault, index=new, index_id=new_id)
+    run("index_fix_index_fault", "修复旧索引", fixed, fixed_id, parent=action)
+    run("index_fix_context_fault", "对丢段故障也换回新索引", fixed, fixed_id,
         drop_current=True, parent=context_fault["run_id"])
     run("manual_context_index_fault", "保留旧索引，直接提供新版段落", old, old_id,
         direct_support=support, parent=index_fault["run_id"])
     run("manual_context_context_fault", "修复丢段，直接提供新版段落", new, new_id,
         direct_support=support, parent=context_fault["run_id"])
-    run("generation_replay", "恢复正常生成", new, new_id, parent=generation_fault["run_id"])
-    run("rollback", "撤销索引修复", old, old_id, parent=action)
+    parent = generation_fault["run_id"]
+    options = {}
+    if regression:
+        restored = rollback_prompt(store, parent)
+        parent = restored["rollback_id"]
+        options["prompt_version"] = restored["prompt_version"]
+    run("generation_replay", "恢复正常生成", new, new_id, parent=parent, **options)
     if control := case.get("control_id"):
-        run("control_before", "稳定题 · 修复前", old, old_id, query_id=control)
-        run("control_after", "稳定题 · 修复后", new, new_id, query_id=control, parent=action)
+        run("control_before", "稳定题 · 修复前", old, old_id, query_id=control, parent=action)
+        run("control_after", "稳定题 · 修复后", fixed, fixed_id, query_id=control, parent=action)
+    rollback = rollback_index(store, fixed_id)
+    restored_id = rollback["index_version"]
+    run("rollback", "撤销索引修复", load_index(store, restored_id), restored_id,
+        parent=rollback["rollback_id"])
     return experiment, labels
 
 
-def replay_faults(cases_path: Path, model_path: Path, output: Path, *, verifier_model=None, support_threshold=0.9):
+def replay_faults(cases_path: Path, model_path: Path, output: Path, *, verifier_model=None,
+                  support_threshold=0.9, generation_fault_mode="simulated"):
     cases = json.loads(cases_path.read_text())
     if not cases or len({case["question_id"] for case in cases}) != len(cases):
         raise ValueError("Provide at least one case and unique question IDs")
@@ -216,7 +255,7 @@ def replay_faults(cases_path: Path, model_path: Path, output: Path, *, verifier_
         "git_branch": subprocess.check_output(["git", "branch", "--show-current"], text=True).strip(),
         "seed": 42, "cases_sha256": digest(cases_path), "generation_model": fingerprint(str(model_path)),
         "gpu": torch.cuda.get_device_name(0), "torch": torch.__version__,
-        "cuda": torch.version.cuda, "prompt_mode": "exact-id",
+        "cuda": torch.version.cuda, "prompt_mode": "exact-id", "generation_fault_mode": generation_fault_mode,
     }
     if verifier_model:
         manifest["verifier"] = {"model": fingerprint(str(verifier_model)),
@@ -229,7 +268,7 @@ def replay_faults(cases_path: Path, model_path: Path, output: Path, *, verifier_
         store.put("manifest", "manifest", manifest)
         for case in cases:
             try:
-                experiment, case_labels = replay_case(store, generator, case)
+                experiment, case_labels = replay_case(store, generator, case, generation_fault_mode=generation_fault_mode)
             except ValueError as error:
                 experiment, case_labels = {"skipped": {"reason": str(error)}}, {}
                 print(f"[{case['question_id']}] skipped: {error}", flush=True)

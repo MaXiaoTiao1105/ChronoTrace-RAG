@@ -9,6 +9,7 @@ import sqlite3
 
 class Store:
     def __init__(self, path, *, read_only=False):
+        self.path = Path(path)
         if read_only:
             self.connection = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
             return

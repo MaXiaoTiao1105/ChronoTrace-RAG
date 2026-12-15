@@ -61,6 +61,8 @@ def main():
     incidents.add_argument("--database", type=Path, required=True)
     diagnose.add_argument("--semantic", action="store_true", help="Use saved MiniCheck verification")
     faults = commands.add_parser("replay-faults", help="Run version faults, repairs and rollback on CUDA")
+    faults.add_argument("--generation-fault-mode", choices=["simulated", "prompt-regression"],
+                        default="simulated")
     faults.add_argument("--cases", type=Path, required=True, help="JSON case list with repo-relative paths")
     faults.add_argument("--generation-model", type=Path, required=True)
     faults.add_argument("--output", type=Path, required=True, help="New experiment directory")
@@ -127,6 +129,7 @@ def main():
     elif args.command == "replay-faults":
         from rag_diag.faults.replay import replay_faults
         result = replay_faults(args.cases, args.generation_model, args.output,
+                               generation_fault_mode=args.generation_fault_mode,
                                verifier_model=args.verifier_model, support_threshold=args.support_threshold)
     elif args.command == "benchmark-retrieval":
         from rag_diag.trace.retrieval_benchmark import benchmark
