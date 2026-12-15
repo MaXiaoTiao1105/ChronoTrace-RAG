@@ -180,3 +180,22 @@ MiniCheck 分数不是已校准的正确率；`--support-threshold` 默认 0.9�
 评估误拒绝和错误放行后冻结。缺字段、无支持、输入超长或 JSON 转换失败均保留原因。
 语义模式禁用按图中单个数值直接改写答案的兜底，图检查结果仍作为审计证据保存。
 SQLite 保存请求字段、声明转换原始输出、支持分数、修复 prompt、全部候选和最终决定。
+
+## 接入无版本链的 RAG 记录
+
+`data/schemas/rag-record-v1.json` 定义最小输入：问题 ID 与原文、检索候选、最终上下文、
+原始答案，以及可选的模型、prompt、索引和计时元数据。每个段落必须有可追溯 ID 和原文。
+参考答案、supporting facts 等评测标注必须保存在单独文件，运行时拒绝这些标注字段。
+
+```sh
+PYTHONPATH=src python -m rag_diag.cli repair-traces \
+  --input local/recorded-requests.jsonl --output local/runs/imported-semantic \
+  --generation-model local/models/Qwen2.5-3B-Instruct \
+  --verifier-model local/models/MiniCheck-Flan-T5-Large --support-threshold 0.8
+```
+
+省略 `--verifier-model` 可对照原图规则。两种模式只使用同一份已记录上下文，
+不根据参考标注挑选证据；多个段落联合核验时保存所有段落 ID 和原文。
+无时间信息时不编造快照日期，也不推断旧索引等版本根因。
+检索器可通过 `ExactIndex.search(..., as_of=[None])` 对无日期语料检索，
+混有未标日期段落时拒绝按日期过滤。跨段支持不等于推理正确，超出核验模型长度仍进入 review。

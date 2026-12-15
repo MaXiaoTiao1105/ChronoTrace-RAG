@@ -78,11 +78,12 @@ class ExactIndex:
         vectors = vectors.detach().cpu()
         self.vectors = (vectors if order == list(range(len(passages)))
                         else vectors.index_select(0, torch.tensor(order)))
-        self.dates = torch.tensor([date.fromisoformat(passage["snapshot_date"]).toordinal()
+        self.unversioned = any(not p.get("snapshot_date") for p in self.passages)
+        self.dates = torch.tensor([date.fromisoformat(passage["snapshot_date"]).toordinal() if passage.get("snapshot_date") else 0
                                    for passage in self.passages], dtype=torch.int32)
 
     @torch.inference_mode()
-    def search(self, queries: torch.Tensor, as_of: list[str], k: int = 5, *,
+    def search(self, queries: torch.Tensor, as_of: list[str | None], k: int = 5, *,
                block_size: int | None = None, device: str = "cuda",
                profile_cuda: bool = False) -> SearchResult:
         """Return one ranked candidate list per query and optional CUDA timings."""
@@ -96,7 +97,9 @@ class ExactIndex:
             raise ValueError("CUDA timings require a CUDA device")
         if not self.passages or not as_of:
             return SearchResult([[] for _ in as_of], {})
-        dates = torch.tensor([date.fromisoformat(value).toordinal() for value in as_of],
+        if self.unversioned and any(value is not None for value in as_of):
+            raise ValueError("Cannot apply date filtering to passages with unspecified versions")
+        dates = torch.tensor([date.fromisoformat(value).toordinal() if value is not None else date.max.toordinal() for value in as_of],
                              dtype=torch.int32)
         block_size = block_size or len(self.passages)
         timings = _CudaTimings(profile_cuda)

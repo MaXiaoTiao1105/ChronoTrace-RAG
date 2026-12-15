@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Recorded RAG request (evaluation labels excluded)",
+  "type": "object",
+  "required": ["schema_version", "question", "candidates", "context", "answer"],
+  "properties": {
+    "schema_version": {"const": "rag-record-v1"},
+    "question": {
+      "type": "object", "required": ["id", "text"],
+      "properties": {"id": {"type": "string", "minLength": 1}, "text": {"type": "string", "minLength": 1}}
+    },
+    "answer": {"type": "string"},
+    "candidates": {"type": "array", "items": {"$ref": "#/$defs/passage"}},
+    "context": {"type": "array", "items": {"$ref": "#/$defs/passage"}}
+  },
+  "$defs": {
+    "passage": {
+      "type": "object", "required": ["id", "text"],
+      "properties": {"id": {"type": "string", "minLength": 1}, "text": {"type": "string"}, "title": {"type": "string"}}
+    }
+  }
+}

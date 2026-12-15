@@ -155,6 +155,7 @@ def answer_graph(question: dict, answer: str) -> dict:
 def _citation_matches(citation: str, expected: dict) -> bool:
     value = normalize(citation).strip("[] ")
     candidates = {normalize(str(x)) for x in (expected.get("passage_id"), expected.get("source"), expected.get("snapshot_date")) if x}
+    candidates.update(normalize(p["id"]) for p in expected.get("evidence_passages", []))
     if expected.get("doc_id") and expected.get("snapshot_date"): candidates.add(normalize(f'{expected["doc_id"]}@{expected["snapshot_date"]}'))
     return value in candidates
 

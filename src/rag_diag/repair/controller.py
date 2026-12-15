@@ -8,6 +8,7 @@ from typing import Callable
 
 from rag_diag.diagnosis.fact_graph import validate_answer_graph, answer_graph, _citation_matches
 from rag_diag.repair.prompt import build_repair_prompt
+from rag_diag.trace.input import supporting_context
 
 MAX_RETRIES = 2
 
@@ -48,8 +49,7 @@ class RepairController:
             graph_check = validate_answer_graph(q, expected, answer, require_citation=require_citation)
             if self.verifier is None:
                 return graph_check
-            support = next((p for p in state.get("context", [])
-                if p.get("id") == expected.get("passage_id") and p.get("text") == expected.get("evidence_text")), None)
+            support = next(iter(supporting_context(state.get("context", []), expected)), None)
             semantic = (self.verifier(q, support, answer) if support else
                         {"status": "review", "reasons": ["applicable_evidence_missing"], "retryable": False})
             status, reasons = semantic["status"], list(semantic["reasons"])
@@ -64,7 +64,7 @@ class RepairController:
         answers.append({"attempt": 0, "answer": state.get("answer", ""), "fact_check": check})
         structural = state.get("diagnosis", {}).get("cause")
         status = "review"
-        grounded = any(p.get("id") == expected.get("passage_id") and p.get("text") == expected.get("evidence_text") for p in state.get("context", []))
+        grounded = bool(supporting_context(state.get("context", []), expected))
         if grounded and check["status"] == "pass" and structural in {None, "no_version_fault_detected", "generation_conflict"}:
             status = "pass"
         else:
@@ -96,8 +96,7 @@ class RepairController:
                     state.update(self.apply_action(plan, state))
                     structural = "no_version_fault_detected"
                 context = state.get("context") or []
-                supporting = [p for p in context if p.get("id") == expected.get("passage_id")
-                              and p.get("text") == expected.get("evidence_text")]
+                supporting = supporting_context(context, expected)
                 if not supporting:
                     break
                 prompt, generation_time = None, 0.0
@@ -126,7 +125,9 @@ class RepairController:
                 citations = answer_graph(q, generated.get("answer", ""))["citations"]
                 generated.update(citations=citations,
                                  unknown_citations=[c for c in citations if not _citation_matches(c, expected)],
-                                 cited_passage_ids=[expected["passage_id"]] if any(_citation_matches(c, expected) for c in citations) else [])
+                                 cited_passage_ids=([p["id"] for p in expected["evidence_passages"] if p["id"] in citations]
+                                    if expected.get("evidence_passages") is not None else
+                                    [expected["passage_id"]] if any(_citation_matches(c, expected) for c in citations) else []))
                 state.update(generated)
                 check = validate(state.get("answer", ""))
                 record = {**decision, **generated, "question": q, "context": context,
@@ -150,7 +151,8 @@ class RepairController:
         result = {**state, "fact_check": check, "attempts": attempts,
                   "all_answers": answers, "final_status": status,
                   "evidence_support": {"passage_id": expected.get("passage_id"),
-                      "grounded_in_context": any(p.get("id") == expected.get("passage_id") and p.get("text") == expected.get("evidence_text") for p in state.get("context", [])),
+                      "passage_ids": [p["id"] for p in expected.get("evidence_passages", [])],
+                      "grounded_in_context": bool(supporting_context(state.get("context", []), expected)),
                       "answer_span": expected.get("answer_span"), "binding": expected.get("binding")}}
         self.store.put(f"repair-final-{root}",
                        "repair_acceptance" if status == "pass" else "repair_review", result, root)

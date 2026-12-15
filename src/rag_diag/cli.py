@@ -72,13 +72,26 @@ def main():
     verify.add_argument("--offset", type=int, default=0)
     verify.add_argument("--limit", type=int)
     verify.add_argument("--repair", action="store_true", help="Repair only after the new checks identify an error")
+    recorded = commands.add_parser("repair-traces", help="Repair dataset-independent JSONL records")
+    recorded.add_argument("--input", type=Path, required=True)
+    recorded.add_argument("--output", type=Path, required=True)
+    recorded.add_argument("--generation-model", required=True)
+    recorded.add_argument("--verifier-model", help="Use semantic checking; omit for graph-rule comparison")
+    recorded.add_argument("--support-threshold", type=float, default=0.8)
+    recorded.add_argument("--offset", type=int, default=0)
+    recorded.add_argument("--limit", type=int)
     score = commands.add_parser("score-answer", help="Compare a short answer with its reference")
     for field in ("question", "answer", "reference"):
         score.add_argument("--" + field, required=True)
     metrics = commands.add_parser("repair-metrics", help="Aggregate repair evidence from SQLite")
     metrics.add_argument("--database", type=Path, required=True)
     args = parser.parse_args()
-    if args.command == "verify-answers":
+    if args.command == "repair-traces":
+        from rag_diag.trace.recorded import repair_records
+        result = repair_records(args.input, args.output, args.generation_model,
+                                verifier_model=args.verifier_model, support_threshold=args.support_threshold,
+                                offset=args.offset, limit=args.limit)
+    elif args.command == "verify-answers":
         from rag_diag.trace.verification import verify_saved
         result = verify_saved(args.database, args.output, args.generation_model, args.verifier_model,
                               offset=args.offset, limit=args.limit, repair=args.repair,
