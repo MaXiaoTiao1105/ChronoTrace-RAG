@@ -64,6 +64,10 @@ REASONS = {
 def _propose(state):
     missing = [k for k in ("question", "index_version", "index_passage_ids", "candidates",
                            "context", "answer", "citations", "prompt_version") if state.get(k) is None]
+    if any(not p.get("text") for p in state.get("context") or [] if isinstance(p, dict)):
+        missing.append("context.text")
+    if state["eligible"] and not state["eligible"][-1].get("text"):
+        missing.append("applicable_passage.text")
     result = diagnose(state, state["eligible"], semantic_result=state["verification"])
     missing.extend(k for k in result.get("missing_fields", []) if k not in missing)
     if state["snapshot_ids"] is not None and set(state["snapshot_ids"]) != set(state["index_passage_ids"] or []):
@@ -118,6 +122,8 @@ def investigate_and_propose(store, instruction, *, run_id=None, doc_id=None, gen
         start = time.perf_counter()
         output = tool(store, **params)
         refs = [f"{key}:{value}" for key, value in params.items()]
+        if tool in STAGES and run_id:
+            refs.extend(f"{run_id}#{key}" for key in output if output[key] is not None)
         if tool == get_index_snapshot:
             refs.extend([f'index:{output["index_version"]}', f'catalog:{output["catalog_id"]}'])
         elif tool == list_incidents:
@@ -142,22 +148,29 @@ def investigate_and_propose(store, instruction, *, run_id=None, doc_id=None, gen
                      'Return JSON {"tools":["tool_name", ...]}. Available tools: ' + ", ".join(TOOLS)},
                     {"role": "user", "content": json.dumps({"instruction": instruction, "run_id": run_id},
                                                            ensure_ascii=False)}]
-        model = generator.generate_messages(messages, [], max_new_tokens=192, prompt_version="triage-tools-v1")
-        audit["tool_plan"] = {"messages": messages, "model_output": model}
+        start = time.perf_counter()
+        audit["tool_plan"] = {"messages": messages}
         try:
+            model = generator.generate_messages(messages, [], max_new_tokens=192, prompt_version="triage-tools-v1")
+            audit["tool_plan"]["model_output"] = model
             from rag_diag.diagnosis.semantic import parse_object
             selected = parse_object(model["answer"]).get("tools")
             if isinstance(selected, list):
                 order = [TOOLS[t] for t in selected if isinstance(t, str) and t in TOOLS]
-        except (KeyError, ValueError, TypeError):
-            audit["tool_plan"]["fallback"] = "invalid_tool_plan"
+        except (KeyError, ValueError, TypeError, RuntimeError) as error:
+            audit["tool_plan"]["fallback"] = str(error)
+        audit["tool_plan"]["elapsed_ms"] = (time.perf_counter() - start) * 1000
     for tool in dict.fromkeys([*order, *STAGES]):
         if tool in STAGES:
+            if tool == get_index_snapshot and "question" in state:
+                continue
             state.update(call(tool, run_id=run_id))
         elif tool == list_incidents:
             call(tool)
         else:
-            target = doc_id or (store.lookup(run_id, {}).get("question") or {}).get("doc_id")
+            if "question" not in state:
+                state.update(call(get_index_snapshot, run_id=run_id))
+            target = doc_id or (state.get("question") or {}).get("doc_id")
             if target and not doc_id:
                 call(tool, doc_id=target)
     audit.update(run_id=run_id, doc_id=(state.get("question") or {}).get("doc_id", doc_id), **_propose(state))

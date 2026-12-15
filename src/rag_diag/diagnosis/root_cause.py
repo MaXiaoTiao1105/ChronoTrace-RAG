@@ -64,7 +64,7 @@ def _verified_conflict(run, latest, result):
 
     scores = result.get("support_scores") or []
     claims = result.get("claims") or []
-    return (result.get("version") == VERIFIER_VERSION and result.get("status") == "fail"
+    return (bool(latest.get("text")) and result.get("version") == VERIFIER_VERSION and result.get("status") == "fail"
             and "claim_not_supported" in result.get("reasons", [])
             and result.get("evidence_passage_id") == latest["id"]
             and result.get("support_input") == (latest.get("title", "") + "\n" + latest["text"]).strip()

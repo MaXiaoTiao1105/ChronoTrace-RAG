@@ -56,3 +56,15 @@ def test_llm_tools_cannot_write_or_skip_evidence(db):
 def test_unknown_target(db):
     result = investigate_and_propose(db, "检查", doc_id="absent")
     assert result["cause"] == "insufficient_evidence"
+
+
+def test_missing_context_body_and_model_failure(db):
+    class InvalidPlanner:
+        def generate_messages(self, *args, **kwargs):
+            raise RuntimeError("no tool plan")
+
+    db.put("incomplete", "run", {**CURRENT, "context": [{"id": "b"}]})
+    audit = investigate_and_propose(db, "检查", run_id="incomplete", generator=InvalidPlanner(), apply=True)
+    assert audit["cause"] == "insufficient_evidence" and "context.text" in audit["missing_fields"]
+    assert db.get(audit["investigation_id"])["tool_plan"]["fallback"] == "no tool plan"
+    assert not audit["applied"]
