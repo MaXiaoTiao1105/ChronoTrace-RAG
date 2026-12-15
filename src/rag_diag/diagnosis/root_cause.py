@@ -58,15 +58,37 @@ def _generation_conflict(run: dict, latest: dict, eligible: list[dict]) -> dict 
             "old_value": old, "current_value": new, "observed_value": observed[0]}
 
 
-def diagnose(run: dict, catalog: list[dict]) -> dict:
-    question = run["question"]
+def _verified_conflict(run, latest, result):
+    """Only a completed MiniCheck failure bound to the actual supplied passage."""
+    from rag_diag.diagnosis.semantic import VERIFIER_VERSION
+
+    scores = result.get("support_scores") or []
+    claims = result.get("claims") or []
+    return (result.get("version") == VERIFIER_VERSION and result.get("status") == "fail"
+            and "claim_not_supported" in result.get("reasons", [])
+            and result.get("evidence_passage_id") == latest["id"]
+            and result.get("support_input") == (latest.get("title", "") + "\n" + latest["text"]).strip()
+            and any(p["id"] == latest["id"] and p.get("text") == latest["text"] for p in run["context"])
+            and bool(run.get("answer")) and len(scores) == len(claims) > 0
+            and all(type(s) in (float, int) and 0 <= s <= 1 for s in scores)
+            and min(scores) <= 0.1)
+
+
+def diagnose(run: dict, catalog: list[dict], *, semantic_result=None) -> dict:
+    question = run.get("question") or {}
+    absent = ["question." + k for k in ("doc_id", "as_of") if not question.get(k)]
+    if absent:
+        return {"cause": "insufficient_evidence", "missing_fields": absent, "evidence": []}
     eligible = [p for p in catalog if p["doc_id"] == question["doc_id"]
                 and p["snapshot_date"] <= question["as_of"]]
     if not eligible:
-        return {"cause": "insufficient_evidence", "evidence": []}
+        return {"cause": "insufficient_evidence", "missing_fields": ["applicable_passage"], "evidence": []}
     latest = max(eligible, key=lambda p: p["snapshot_date"])
     missing = [field for field in ("index_version", "index_passage_ids", "candidates", "context")
                if run.get(field) is None]
+    for field in ("candidates", "context"):
+        if any(not isinstance(p, dict) or not p.get("id") for p in run.get(field) or []):
+            return {"cause": "insufficient_evidence", "missing_fields": [field + ".id"], "evidence": []}
     indexed = set(run.get("index_passage_ids") or [])
     candidate_ids = {p["id"] for p in run.get("candidates") or []}
     context_ids = {p["id"] for p in run.get("context") or []}
@@ -93,8 +115,11 @@ def diagnose(run: dict, catalog: list[dict]) -> dict:
         cause = "generation_conflict" if conflict else "no_version_fault_detected"
         if conflict:
             evidence.append({"numeric_version_conflict": conflict})
+        elif semantic_result and _verified_conflict(run, latest, semantic_result):
+            cause = "generation_conflict"
+            evidence.append({"semantic_conflict": semantic_result})
     return {"cause": cause, "expected_passage": latest["id"], "evidence": evidence,
-            "limitation": "Document-scoped version chain and aligned numeric expressions"}
+            "limitation": "Document-scoped version chain with optional verified claim support"}
 
 
 def diagnose_output(run: dict) -> dict:

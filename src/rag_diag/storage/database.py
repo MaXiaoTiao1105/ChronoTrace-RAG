@@ -45,3 +45,17 @@ class Store:
 
     def close(self):
         self.connection.close()
+
+    def document_runs(self, doc_id: str):
+        rows = self.connection.execute(
+            """SELECT id, payload FROM records
+               WHERE kind = 'run' AND json_extract(payload, '$.question.doc_id') = ?
+               ORDER BY rowid""", (doc_id,))
+        for run_id, payload in rows:
+            yield run_id, json.loads(payload)
+
+    def lookup(self, identifier, default=None):
+        try:
+            return self.get(identifier)
+        except KeyError:
+            return default

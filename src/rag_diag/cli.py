@@ -57,6 +57,9 @@ def main():
     impact.add_argument("--database", type=Path, required=True)
     impact.add_argument("--doc-id", required=True)
     impact.add_argument("--version", help="Applicable snapshot date (YYYY-MM-DD)")
+    incidents = commands.add_parser("incidents", help="Group anomalies by observed change")
+    incidents.add_argument("--database", type=Path, required=True)
+    diagnose.add_argument("--semantic", action="store_true", help="Use saved MiniCheck verification")
     faults = commands.add_parser("replay-faults", help="Run version faults, repairs and rollback on CUDA")
     faults.add_argument("--cases", type=Path, required=True, help="JSON case list with repo-relative paths")
     faults.add_argument("--generation-model", type=Path, required=True)
@@ -136,7 +139,10 @@ def main():
             parser.error("Database does not exist")
         store = Store(args.database, read_only=True)
         try:
-            if args.command == "impact":
+            if args.command == "incidents":
+                from rag_diag.diagnosis.incidents import consolidate_incidents
+                result = consolidate_incidents(store)
+            elif args.command == "impact":
                 from rag_diag.diagnosis.impact import document_impact
                 result = document_impact(store, args.doc_id, args.version)
             else:
@@ -146,7 +152,9 @@ def main():
                 if args.final_only:
                     result = diagnose_output(result)
                 else:
-                    result = diagnose(result, store.get(result.get("catalog_id", "catalog"))["passages"])
+                    catalog = store.lookup(result.get("catalog_id", "catalog"), {}).get("passages", [])
+                    check = store.lookup("verification-" + args.id) if args.semantic else None
+                    result = diagnose(result, catalog, semantic_result=check)
         finally:
             store.close()
     print(json.dumps(result, indent=2))
