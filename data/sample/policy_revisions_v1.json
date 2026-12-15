@@ -1,0 +1,684 @@
+{
+  "metadata": {
+    "version": "policy_revisions_v1",
+    "origin": "项目自编公开样本，机构和条款均为虚构。",
+    "license": "MIT",
+    "title": "高校培养规定与开源治理条款",
+    "changed": 16,
+    "stable": 8
+  },
+  "questions": [
+    {
+      "id": "q-01",
+      "doc_id": "policy-01",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，研究型硕士课程至少应修读多少学分？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "研究型硕士课程至少应修读 24 学分。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "研究型硕士课程至少应修读 28 学分。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "24"
+        ],
+        "after": [
+          "28"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-01@2026-01-01",
+        "after": "policy-01@2026-09-01"
+      }
+    },
+    {
+      "id": "q-02",
+      "doc_id": "policy-02",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，公共实践课程共有多少学时？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "公共实践课程共有 36 学时。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "公共实践课程共有 48 学时。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "36"
+        ],
+        "after": [
+          "48"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-02@2026-01-01",
+        "after": "policy-02@2026-09-01"
+      }
+    },
+    {
+      "id": "q-03",
+      "doc_id": "policy-03",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，培养计划变更申请应提前多少日提交？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "培养计划变更申请应提前 5 日提交。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "培养计划变更申请应提前 7 日提交。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "5"
+        ],
+        "after": [
+          "7"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-03@2026-01-01",
+        "after": "policy-03@2026-09-01"
+      }
+    },
+    {
+      "id": "q-04",
+      "doc_id": "policy-04",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，跨专业选修申请获批后最多计入多少学分？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "跨专业选修申请获批后最多计入 4 学分。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "跨专业选修申请获批后最多计入 6 学分。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "4"
+        ],
+        "after": [
+          "6"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-04@2026-01-01",
+        "after": "policy-04@2026-09-01"
+      }
+    },
+    {
+      "id": "q-05",
+      "doc_id": "policy-05",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，校际访学连续访学最长为多少周？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "校际访学连续访学最长为 12 周。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "校际访学连续访学最长为 16 周。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "12"
+        ],
+        "after": [
+          "16"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-05@2026-01-01",
+        "after": "policy-05@2026-09-01"
+      }
+    },
+    {
+      "id": "q-06",
+      "doc_id": "policy-06",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，学术研讨每学期至少参加多少次？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "学术研讨每学期至少参加 3 次。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "学术研讨每学期至少参加 5 次。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "3"
+        ],
+        "after": [
+          "5"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-06@2026-01-01",
+        "after": "policy-06@2026-09-01"
+      }
+    },
+    {
+      "id": "q-07",
+      "doc_id": "policy-07",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，实训项目一个团队最多由多少人组成？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "实训项目一个团队最多由 6 人组成。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "实训项目一个团队最多由 4 人组成。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "6"
+        ],
+        "after": [
+          "4"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-07@2026-01-01",
+        "after": "policy-07@2026-09-01"
+      }
+    },
+    {
+      "id": "q-08",
+      "doc_id": "policy-08",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，毕业设计预审材料须在答辩前多少日交齐？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "毕业设计预审材料须在答辩前 10 日交齐。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "毕业设计预审材料须在答辩前 14 日交齐。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "10"
+        ],
+        "after": [
+          "14"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-08@2026-01-01",
+        "after": "policy-08@2026-09-01"
+      }
+    },
+    {
+      "id": "q-09",
+      "doc_id": "policy-09",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，项目维护者津贴每季度最多报销多少元？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "项目维护者津贴每季度最多报销 500 元。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "项目维护者津贴每季度最多报销 800 元。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "500"
+        ],
+        "after": [
+          "800"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-09@2026-01-01",
+        "after": "policy-09@2026-09-01"
+      }
+    },
+    {
+      "id": "q-10",
+      "doc_id": "policy-10",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，发布候选版公示期为多少日？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "发布候选版公示期为 3 日。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "发布候选版公示期为 5 日。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "3"
+        ],
+        "after": [
+          "5"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-10@2026-01-01",
+        "after": "policy-10@2026-09-01"
+      }
+    },
+    {
+      "id": "q-11",
+      "doc_id": "policy-11",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，普通提案讨论期为多少日？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "普通提案讨论期为 7 日。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "普通提案讨论期为 10 日。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "7"
+        ],
+        "after": [
+          "10"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-11@2026-01-01",
+        "after": "policy-11@2026-09-01"
+      }
+    },
+    {
+      "id": "q-12",
+      "doc_id": "policy-12",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，基金使用提案至少须获多少票同意？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "基金使用提案至少须获 2 票同意。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "基金使用提案至少须获 3 票同意。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "2"
+        ],
+        "after": [
+          "3"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-12@2026-01-01",
+        "after": "policy-12@2026-09-01"
+      }
+    },
+    {
+      "id": "q-13",
+      "doc_id": "policy-13",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，合并请求至少需要多少名独立审查者？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "合并请求至少需要 1 名独立审查者。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "合并请求至少需要 2 名独立审查者。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "1"
+        ],
+        "after": [
+          "2"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-13@2026-01-01",
+        "after": "policy-13@2026-09-01"
+      }
+    },
+    {
+      "id": "q-14",
+      "doc_id": "policy-14",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，长期支持版本支持期为多少个月？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "长期支持版本支持期为 12 个月。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "长期支持版本支持期为 18 个月。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "12"
+        ],
+        "after": [
+          "18"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-14@2026-01-01",
+        "after": "policy-14@2026-09-01"
+      }
+    },
+    {
+      "id": "q-15",
+      "doc_id": "policy-15",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，镜像仓库每隔多少小时同步？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "镜像仓库每隔 4 小时同步。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "镜像仓库每隔 8 小时同步。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "4"
+        ],
+        "after": [
+          "8"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-15@2026-01-01",
+        "after": "policy-15@2026-09-01"
+      }
+    },
+    {
+      "id": "q-16",
+      "doc_id": "policy-16",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，贡献者申诉受理后须在多少日内答复？",
+      "changed": true,
+      "before": {
+        "date": "2026-01-01",
+        "text": "贡献者申诉受理后须在 5 日内答复。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "贡献者申诉受理后须在 9 日内答复。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "5"
+        ],
+        "after": [
+          "9"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-16@2026-01-01",
+        "after": "policy-16@2026-09-01"
+      }
+    },
+    {
+      "id": "q-17",
+      "doc_id": "policy-17",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，实验室培训准入培训共多少学时？",
+      "changed": false,
+      "before": {
+        "date": "2026-01-01",
+        "text": "实验室培训准入培训共 6 学时。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "实验室培训准入培训共 6 学时。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "6"
+        ],
+        "after": [
+          "6"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-17@2026-01-01",
+        "after": "policy-17@2026-09-01"
+      }
+    },
+    {
+      "id": "q-18",
+      "doc_id": "policy-18",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，补选课程申请窗口开放多少日？",
+      "changed": false,
+      "before": {
+        "date": "2026-01-01",
+        "text": "补选课程申请窗口开放 3 日。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "补选课程申请窗口开放 3 日。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "3"
+        ],
+        "after": [
+          "3"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-18@2026-01-01",
+        "after": "policy-18@2026-09-01"
+      }
+    },
+    {
+      "id": "q-19",
+      "doc_id": "policy-19",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，实践报告至少包含多少个小节？",
+      "changed": false,
+      "before": {
+        "date": "2026-01-01",
+        "text": "实践报告至少包含 4 个小节。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "实践报告至少包含 4 个小节。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "4"
+        ],
+        "after": [
+          "4"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-19@2026-01-01",
+        "after": "policy-19@2026-09-01"
+      }
+    },
+    {
+      "id": "q-20",
+      "doc_id": "policy-20",
+      "as_of": "2026-09-01",
+      "topic": "培养",
+      "question": "按适用规定，短期研修一个班最多接收多少名学生？",
+      "changed": false,
+      "before": {
+        "date": "2026-01-01",
+        "text": "短期研修一个班最多接收 20 名学生。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "短期研修一个班最多接收 20 名学生。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "20"
+        ],
+        "after": [
+          "20"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-20@2026-01-01",
+        "after": "policy-20@2026-09-01"
+      }
+    },
+    {
+      "id": "q-21",
+      "doc_id": "policy-21",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，年度例会每年召开多少次？",
+      "changed": false,
+      "before": {
+        "date": "2026-01-01",
+        "text": "年度例会每年召开 2 次。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "年度例会每年召开 2 次。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "2"
+        ],
+        "after": [
+          "2"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-21@2026-01-01",
+        "after": "policy-21@2026-09-01"
+      }
+    },
+    {
+      "id": "q-22",
+      "doc_id": "policy-22",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，捐赠公示记录至少保留多少个月？",
+      "changed": false,
+      "before": {
+        "date": "2026-01-01",
+        "text": "捐赠公示记录至少保留 24 个月。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "捐赠公示记录至少保留 24 个月。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "24"
+        ],
+        "after": [
+          "24"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-22@2026-01-01",
+        "after": "policy-22@2026-09-01"
+      }
+    },
+    {
+      "id": "q-23",
+      "doc_id": "policy-23",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，文档站点构建日志保留多少日？",
+      "changed": false,
+      "before": {
+        "date": "2026-01-01",
+        "text": "文档站点构建日志保留 14 日。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "文档站点构建日志保留 14 日。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "14"
+        ],
+        "after": [
+          "14"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-23@2026-01-01",
+        "after": "policy-23@2026-09-01"
+      }
+    },
+    {
+      "id": "q-24",
+      "doc_id": "policy-24",
+      "as_of": "2026-09-01",
+      "topic": "治理",
+      "question": "按适用规定，志愿者协调会每场最多持续多少分钟？",
+      "changed": false,
+      "before": {
+        "date": "2026-01-01",
+        "text": "志愿者协调会每场最多持续 60 分钟。"
+      },
+      "after": {
+        "date": "2026-09-01",
+        "text": "志愿者协调会每场最多持续 60 分钟。"
+      },
+      "acceptable_answers": {
+        "before": [
+          "60"
+        ],
+        "after": [
+          "60"
+        ]
+      },
+      "support_passage_ids": {
+        "before": "policy-24@2026-01-01",
+        "after": "policy-24@2026-09-01"
+      }
+    }
+  ]
+}

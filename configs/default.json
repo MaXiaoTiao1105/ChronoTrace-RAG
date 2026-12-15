@@ -1,0 +1,8 @@
+{
+  "config_version": "chronotrace-phase3-v1",
+  "seed": 42,
+  "k": 5,
+  "support_threshold": 0.8,
+  "budget_mib": 256,
+  "prompt_version": "snapshot-qa-v4"
+}

@@ -113,8 +113,32 @@ def main():
         score.add_argument("--" + field, required=True)
     metrics = commands.add_parser("repair-metrics", help="Aggregate repair evidence from SQLite")
     metrics.add_argument("--database", type=Path, required=True)
+    report = commands.add_parser("report", help="Create a self-contained offline HTML report")
+    report.add_argument("--database", type=Path, action="append", required=True,
+                        help="Trace SQLite database (repeat to combine multiple runs)")
+    report.add_argument("--retrieval-summary", type=Path)
+    report.add_argument("--metrics", type=Path)
+    report.add_argument("--dossiers-dir", type=Path)
+    report.add_argument("--triage-dir", type=Path)
+    report.add_argument("--output", type=Path, required=True)
+    offline = commands.add_parser("demo-offline", help="Replay a public sample without model dependencies")
+    offline.add_argument("--sample", type=Path, required=True)
+    offline.add_argument("--output", type=Path, required=True, help="New or empty run directory")
     args = parser.parse_args()
-    if args.command == "repair-traces":
+    if args.command == "report":
+        from rag_diag.report.html import write_report
+        try:
+            result = write_report(args.database, args.output, retrieval_summary=args.retrieval_summary,
+                                  metrics=args.metrics, dossiers_dir=args.dossiers_dir, triage_dir=args.triage_dir)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    elif args.command == "demo-offline":
+        from rag_diag.trace.offline_demo import demo_offline
+        try:
+            result = demo_offline(args.sample, args.output)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+    elif args.command == "repair-traces":
         from rag_diag.trace.recorded import repair_records
         result = repair_records(args.input, args.output, args.generation_model,
                                 verifier_model=args.verifier_model, support_threshold=args.support_threshold,
