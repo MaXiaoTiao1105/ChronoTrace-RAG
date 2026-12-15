@@ -5,6 +5,7 @@ import json
 
 from rag_diag.diagnosis.impact import applicable_passages
 from rag_diag.diagnosis.root_cause import diagnose
+from rag_diag.generation.prompts import STALE_BIAS
 
 
 ACTIONS = {
@@ -39,7 +40,7 @@ def consolidate_incidents(store):
             prompt = run.get("prompt_version")
             if run.get("injection_mode") == "simulated_output_replacement":
                 change["injection_mode"] = run["injection_mode"]
-            elif prompt == "snapshot-qa-v4-stale-bias":
+            elif prompt == STALE_BIAS:
                 change = {"prompt_version": prompt}
                 action = "rollback_prompt"
             else:

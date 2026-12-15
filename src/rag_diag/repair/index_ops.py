@@ -25,27 +25,32 @@ def _archive(store, snapshot):
     return archive, checksum
 
 
-def _materialize(snapshot, archive):
+def _validate_rows(snapshot, archive):
     rows = snapshot["vector_rows"]
     if any(type(i) is not int or not 0 <= i < len(archive["passage_ids"]) for i in rows):
         raise ValueError("Invalid vector row")
     if [archive["passage_ids"][i] for i in rows] != [p["id"] for p in snapshot["passages"]]:
         raise ValueError("Index passages differ from vector rows")
-    return ExactIndex(archive["documents"][rows], snapshot["passages"])
+    if len(rows) != len(set(rows)):
+        raise ValueError("Duplicate index rows")
 
 
 def load_index(store, index_version):
     snapshot = store.get(index_version)
     archive, _ = _archive(store, snapshot)
-    return _materialize(snapshot, archive)
+    _validate_rows(snapshot, archive)
+    return ExactIndex(archive["documents"][snapshot["vector_rows"]], snapshot["passages"])
 
 
 def partial_rebuild_index(store, index_version, doc_id, *, catalog_id="catalog", run_id=None):
     parent = store.get(index_version)
     archive, checksum = _archive(store, parent)
-    _materialize(parent, archive)
+    _validate_rows(parent, archive)
     positions = {pid: i for i, pid in enumerate(archive["passage_ids"])}
-    replacement = [p for p in store.get(catalog_id)["passages"] if p["doc_id"] == doc_id]
+    catalog = store.get(catalog_id)
+    if catalog.get("vectors_sha256", checksum) != checksum:
+        raise ValueError("Catalog and parent archive differ")
+    replacement = [p for p in catalog["passages"] if p["doc_id"] == doc_id]
     if not replacement or any(p["id"] not in positions for p in replacement):
         raise ValueError("Missing document passages or encoded replacement rows")
     retained = [(p, row) for p, row in zip(parent["passages"], parent["vector_rows"], strict=True)
@@ -56,7 +61,7 @@ def partial_rebuild_index(store, index_version, doc_id, *, catalog_id="catalog",
                 "doc_id": doc_id, "parent_index_version": index_version, "rollback_index_version": index_version,
                 "passages": [p for p, _ in rows], "vector_rows": [i for _, i in rows],
                 "vectors_sha256": checksum}
-    _materialize(snapshot, archive)
+    _validate_rows(snapshot, archive)
     store.put(version, "index", snapshot, index_version)
     action = {"action": "partial_rebuild_index", "doc_id": doc_id, "index_version": version,
               "parent_index_version": index_version, "rollback_index_version": index_version,
@@ -68,7 +73,9 @@ def partial_rebuild_index(store, index_version, doc_id, *, catalog_id="catalog",
 def rollback_index(store, index_version, *, run_id=None):
     snapshot = store.get(index_version)
     previous = snapshot["rollback_index_version"]
-    load_index(store, previous)
+    parent = store.get(previous)
+    archive, _ = _archive(store, snapshot)
+    _validate_rows(parent, archive)
     action = {"action": "rollback_index", "doc_id": snapshot["doc_id"], "from_index": index_version,
               "index_version": previous, "rollback_index_version": index_version,
               "rollback_id": "rollback-" + uuid.uuid4().hex}
