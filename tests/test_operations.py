@@ -6,6 +6,7 @@ from rag_diag.cli import main
 from rag_diag.diagnosis.impact import document_impact
 from rag_diag.diagnosis.incidents import consolidate_incidents
 from rag_diag.diagnosis.root_cause import diagnose
+from rag_diag.repair.runtime import repair_run
 from rag_diag.storage.database import Store
 
 
@@ -57,16 +58,63 @@ def test_incidents(db, tmp_path, monkeypatch, capsys):
     assert incidents[2]["suggested_action"] == "rollback_prompt"
 
 
-def test_minicheck_requires_grounded_verified_failure(db):
+@pytest.fixture
+def nonnumeric_conflict():
     latest = {**NEW, "text": "Open on Friday."}
     run = {**CURRENT, "context": [latest], "answer": "Monday [b]"}
     check = {"version": "question-support-v2", "status": "fail", "reasons": ["claim_not_supported"],
              "claims": ["Open on Monday."], "support_scores": [0.01], "evidence_passage_id": "b",
              "support_input": latest["text"]}
+    return run, latest, check
+
+
+def test_minicheck_requires_grounded_verified_failure(nonnumeric_conflict):
+    run, latest, check = nonnumeric_conflict
     for result in (None, {**check, "status": "review"}, {**check, "support_scores": [0.6]},
                    {**check, "evidence_passage_id": "a"}):
-        assert diagnose(run, [latest], semantic_result=result)["cause"] == "no_version_fault_detected"
-    assert diagnose(RUN, [latest], semantic_result=check)["cause"] == "stale_index"
+        diagnosis = diagnose(run, [latest], semantic_result=result)
+        assert diagnosis["cause"] == "no_version_fault_detected"
+        assert diagnosis["used_semantic_verification"] is False
+    structural = diagnose(RUN, [latest], semantic_result=check)
+    assert structural["cause"] == "stale_index"
+    assert structural["used_semantic_verification"] is False
+
+    numeric_check = {**check, "claims": ["Limit 10."], "support_input": NEW["text"]}
+    numeric = diagnose({**CURRENT, "answer": "10 [b]"}, [OLD, NEW], semantic_result=numeric_check)
+    assert "numeric_version_conflict" in numeric["evidence"][-1]
+    assert numeric["used_semantic_verification"] is False
     diagnosis = diagnose(run, [latest], semantic_result=check)
     assert diagnosis["cause"] == "generation_conflict"
     assert diagnosis["evidence"][-1]["semantic_conflict"] == check
+    assert diagnosis["used_semantic_verification"] is True
+
+
+@pytest.mark.parametrize("run,catalog", [
+    ({}, []),
+    (RUN, []),
+    ({**RUN, "candidates": [{}]}, [OLD, NEW]),
+    ({**RUN, "context": None}, [OLD, NEW]),
+])
+def test_insufficient_diagnosis_has_semantic_flag(run, catalog):
+    diagnosis = diagnose(run, catalog)
+    assert diagnosis["cause"] == "insufficient_evidence"
+    assert diagnosis["used_semantic_verification"] is False
+
+
+def test_repair_input_reuses_recorded_minicheck_diagnosis(db, nonnumeric_conflict):
+    run, latest, check = nonnumeric_conflict
+    db.put("semantic", "run", run)
+    db.put("verification-semantic", "answer_verification", check, "semantic")
+    catalog = [{**OLD, "text": "Open on Monday."}, latest]
+    db.put("diagnosis-semantic", "diagnosis", diagnose(run, catalog, semantic_result=check), "semantic")
+
+    class Generator:
+        def generate_messages(self, messages, context):
+            return {"answer": "Friday [b]"}
+
+    repair_run(db, "semantic", catalog, Generator())
+
+    diagnosis = db.get("repair-input-semantic")["diagnosis"]
+    assert diagnosis == db.get("diagnosis-semantic")
+    assert diagnosis["cause"] == "generation_conflict"
+    assert diagnosis["used_semantic_verification"] is True

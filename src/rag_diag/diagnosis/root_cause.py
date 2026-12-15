@@ -78,17 +78,20 @@ def diagnose(run: dict, catalog: list[dict], *, semantic_result=None) -> dict:
     question = run.get("question") or {}
     absent = ["question." + k for k in ("doc_id", "as_of") if not question.get(k)]
     if absent:
-        return {"cause": "insufficient_evidence", "missing_fields": absent, "evidence": []}
+        return {"cause": "insufficient_evidence", "missing_fields": absent, "evidence": [],
+                "used_semantic_verification": False}
     eligible = [p for p in catalog if p["doc_id"] == question["doc_id"]
                 and p["snapshot_date"] <= question["as_of"]]
     if not eligible:
-        return {"cause": "insufficient_evidence", "missing_fields": ["applicable_passage"], "evidence": []}
+        return {"cause": "insufficient_evidence", "missing_fields": ["applicable_passage"],
+                "evidence": [], "used_semantic_verification": False}
     latest = max(eligible, key=lambda p: p["snapshot_date"])
     missing = [field for field in ("index_version", "index_passage_ids", "candidates", "context")
                if run.get(field) is None]
     for field in ("candidates", "context"):
         if any(not isinstance(p, dict) or not p.get("id") for p in run.get(field) or []):
-            return {"cause": "insufficient_evidence", "missing_fields": [field + ".id"], "evidence": []}
+            return {"cause": "insufficient_evidence", "missing_fields": [field + ".id"],
+                    "evidence": [], "used_semantic_verification": False}
     indexed = set(run.get("index_passage_ids") or [])
     candidate_ids = {p["id"] for p in run.get("candidates") or []}
     context_ids = {p["id"] for p in run.get("context") or []}
@@ -103,7 +106,8 @@ def diagnose(run: dict, catalog: list[dict], *, semantic_result=None) -> dict:
         evidence.append({"context_ids": sorted(context_ids)})
     if missing:
         return {"cause": "insufficient_evidence", "expected_passage": latest["id"],
-                "missing_fields": missing, "evidence": evidence}
+                "missing_fields": missing, "evidence": evidence, "used_semantic_verification": False}
+    used_semantic_verification = False
     if latest["id"] not in indexed:
         cause = "stale_index"
     elif latest["id"] not in candidate_ids:
@@ -118,7 +122,9 @@ def diagnose(run: dict, catalog: list[dict], *, semantic_result=None) -> dict:
         elif semantic_result and _verified_conflict(run, latest, semantic_result):
             cause = "generation_conflict"
             evidence.append({"semantic_conflict": semantic_result})
+            used_semantic_verification = True
     return {"cause": cause, "expected_passage": latest["id"], "evidence": evidence,
+            "used_semantic_verification": used_semantic_verification,
             "limitation": "Document-scoped version chain with optional verified claim support"}
 
 
