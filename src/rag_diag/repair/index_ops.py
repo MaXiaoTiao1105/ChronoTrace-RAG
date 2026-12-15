@@ -14,7 +14,13 @@ def _archive(store, snapshot):
     if not path.is_relative_to(root):
         raise ValueError("Vector archive must be inside the trace directory")
     with path.open("rb") as handle:
-        checksum = hashlib.file_digest(handle, "sha256").hexdigest()
+        if hasattr(hashlib, "file_digest"):
+            checksum = hashlib.file_digest(handle, "sha256").hexdigest()
+        else:
+            digest = hashlib.sha256()
+            for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+                digest.update(block)
+            checksum = digest.hexdigest()
         if snapshot.get("vectors_sha256", checksum) != checksum:
             raise ValueError("Vector archive checksum mismatch")
         handle.seek(0)

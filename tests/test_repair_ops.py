@@ -2,7 +2,8 @@ import hashlib
 import json
 
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 from rag_diag.faults.replay import replay_case
 from rag_diag.generation.client import build_messages
@@ -17,11 +18,15 @@ def vectors(path):
                 "question_ids": ["q", "stable"], "queries": torch.eye(2)}, path / "vectors.pt")
 
 
-def test_rebuild_and_restore(db, tmp_path):
+@pytest.mark.parametrize("use_file_digest", [True, False])
+def test_rebuild_and_restore(db, tmp_path, monkeypatch, use_file_digest):
+    if not use_file_digest:
+        monkeypatch.delattr(hashlib, "file_digest", raising=False)
     vectors(tmp_path)
     before = load_index(db, "old")
     action = partial_rebuild_index(db, "old", "d", run_id="r")
     version = action["index_version"]
+    assert db.get(version)["vectors_sha256"] == hashlib.sha256((tmp_path / "vectors.pt").read_bytes()).hexdigest()
     assert db.get(version)["parent_index_version"] == action["rollback_index_version"] == "old"
     after = load_index(db, version)
     assert torch.equal(before.vectors[1], after.vectors[2])
