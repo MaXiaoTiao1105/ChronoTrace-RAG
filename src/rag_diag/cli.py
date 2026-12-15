@@ -57,6 +57,9 @@ def main():
     impact.add_argument("--database", type=Path, required=True)
     impact.add_argument("--doc-id", required=True)
     impact.add_argument("--version", help="Applicable snapshot date (YYYY-MM-DD)")
+    dossier = commands.add_parser("dossier", help="Save a document history and paired outcomes")
+    dossier.add_argument("--database", type=Path, required=True)
+    dossier.add_argument("--doc-id", required=True)
     triage = commands.add_parser("agent-triage", help="Investigate a request or document")
     triage.add_argument("--database", type=Path, required=True)
     triage.add_argument("--instruction", required=True)
@@ -151,9 +154,12 @@ def main():
         from rag_diag.storage.database import Store
         if not args.database.is_file():
             parser.error("Database does not exist")
-        store = Store(args.database, read_only=args.command != "agent-triage")
+        store = Store(args.database, read_only=args.command not in ("agent-triage", "dossier"))
         try:
-            if args.command == "agent-triage":
+            if args.command == "dossier":
+                from rag_diag.diagnosis.dossier import build_dossier
+                result = build_dossier(store, args.doc_id)
+            elif args.command == "agent-triage":
                 from rag_diag.diagnosis.agent import investigate_and_propose
                 generator = None
                 if args.mode == "llm":
