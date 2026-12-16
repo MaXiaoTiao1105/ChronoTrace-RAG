@@ -46,6 +46,9 @@ def main():
     retrieval.add_argument("--stress-rows", type=int, nargs="*", default=[])
     retrieval.add_argument("--budget-mib", type=int, default=256)
     retrieval.add_argument("--repeats", type=int, default=30)
+    retrieval.add_argument("--methods", nargs="+", help="Benchmark listed modes at the requested block sizes")
+    retrieval.add_argument("--rerank-pool", type=int, help="FP16 shortlist size (default: max(64, 8*k), capped by rows)")
+    retrieval.add_argument("--temporal-rows", type=int, help="Compare ID and date layouts at this stress corpus size")
     e2e = commands.add_parser("benchmark-e2e-check", help="Trace version faults with matching full and blocked retrieval")
     e2e.add_argument("--source", type=Path, required=True, help="Run directory with manifest and saved vectors")
     e2e.add_argument("--sample", type=Path, required=True)
@@ -195,7 +198,8 @@ def main():
         from rag_diag.trace.retrieval_benchmark import benchmark
         result = benchmark(args.sample, args.output, args.embedding_model, seed=args.seed, k=args.k,
                            query_batches=args.query_batches, blocks=args.blocks, stress_rows=args.stress_rows,
-                           budget_mib=args.budget_mib, repeats=args.repeats)
+                           budget_mib=args.budget_mib, repeats=args.repeats, methods=args.methods,
+                           rerank_pool=args.rerank_pool, temporal_rows=args.temporal_rows)
     else:
         from rag_diag.storage.database import Store
         if not args.database.is_file():

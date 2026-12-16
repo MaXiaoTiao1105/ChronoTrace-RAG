@@ -8,6 +8,7 @@ from importlib.metadata import version
 import json
 import math
 from pathlib import Path
+import random
 import statistics
 import subprocess
 import time
@@ -44,11 +45,15 @@ def _cpu_reference(index: ExactIndex, queries: torch.Tensor,
 
 
 METHODS = {"full": ("fp32", False), "blocked-serial": ("fp32", False),
-           "blocked-overlap": ("fp32", True), "blocked-fp16": ("fp16", False)}
+           "blocked-overlap": ("fp32", True), "blocked-fp16": ("fp16", False),
+           "blocked-overlap-nocache": ("fp32", True), "blocked-overlap-reuse": ("fp32", True),
+           "two-stage-fp16-rerank": ("fp16", True), "temporal-pruned-overlap": ("fp32", True)}
+LEGACY_METHODS = ("full", "blocked-serial", "blocked-overlap", "blocked-fp16")
+BENCHMARK_METHODS = tuple(method for method in METHODS if method != "temporal-pruned-overlap")
 
 
 def _settings(index: ExactIndex, batch: int, block_size: int | None,
-              method: str, working_block: int | None) -> dict:
+              method: str, working_block: int | None, rerank_pool: int | None) -> dict:
     rows, dimension = index.vectors.shape
     width = min(working_block or rows, rows)
     dtype, overlap = METHODS[method]
@@ -57,34 +62,48 @@ def _settings(index: ExactIndex, batch: int, block_size: int | None,
     vector_bytes = width * dimension * element_bytes * buffers
     date_bytes = width * 4 * buffers
     scores_bytes = batch * width * element_bytes
+    rank_bytes = rows * 8 if index.sort_by == "date" else 0
+    staging_bytes = vector_bytes + date_bytes
+    scan_bytes = staging_bytes + rank_bytes + scores_bytes + batch * width
+    scan_query_bytes = batch * (dimension * element_bytes + 4)
+    # The FP32 rerank materializes a document and query vector per candidate.
+    rerank_bytes = (batch * (2 * rerank_pool + 1) * dimension * 4 if rerank_pool else 0)
     return {"method": method, "dtype": dtype, "overlap": overlap,
             "rows": rows, "query_batch": batch, "block_size": block_size,
+            "reuse_buffers": overlap and index.reuse_buffers, "sort_by": index.sort_by,
+            "rerank_pool": rerank_pool, "fp32_rerank_working_vector_bytes": rerank_bytes,
             "working_block_rows": width, "device_block_buffers": buffers,
             "host_document_vector_bytes": rows * dimension * 4,
             "working_document_vector_bytes": vector_bytes, "working_document_date_bytes": date_bytes,
-            "pinned_host_bytes": vector_bytes + date_bytes if overlap else 0,
+            "working_id_rank_bytes_upper_bound": rank_bytes,
+            "pinned_host_bytes": staging_bytes if overlap else 0,
+            "persistent_cuda_staging_bytes": staging_bytes if overlap and index.reuse_buffers else 0,
             "full_score_matrix_bytes": batch * rows * element_bytes,
             "working_score_matrix_bytes": scores_bytes,
-            "estimated_minimum_cuda_bytes": vector_bytes + date_bytes + scores_bytes
-            + batch * width + batch * (dimension * element_bytes + 4)}
+            "estimated_minimum_cuda_bytes": scan_query_bytes + (max(scan_bytes, rerank_bytes + staging_bytes)
+                                                                if rerank_pool else scan_bytes)}
 
 
 def _measure(index: ExactIndex, queries: torch.Tensor, dates: list[str], k: int,
-             batch: int, block: int | None, repeats: int, method: str) -> tuple[dict, list]:
+             batch: int, block: int | None, repeats: int, method: str,
+             rerank_pool: int | None, query_indices: list[int]) -> tuple[dict, list]:
     dtype, overlap = METHODS[method]
-    options = dict(block_size=block, dtype=dtype, overlap=overlap)
-    offsets = [[(repeat * batch + offset) % len(dates) for offset in range(batch)]
+    options = dict(block_size=block, dtype=dtype, overlap=overlap, rerank_pool=rerank_pool)
+    offsets = [[query_indices[(repeat * batch + offset) % len(query_indices)] for offset in range(batch)]
                for repeat in range(repeats)]
     inputs = [(queries[rows], [dates[row] for row in rows]) for rows in offsets]
     for _ in range(3):
         index.search(*inputs[0], k, **options)
     torch.cuda.reset_peak_memory_stats()
+    warm_cuda_bytes = torch.cuda.memory_allocated()
     trials = []
     for rows, (vectors, as_of) in zip(offsets, inputs):
         start = time.perf_counter()
         result = index.search(vectors, as_of, k, **options)
         latency_ms = (time.perf_counter() - start) * 1000
         trials.append({"query_rows": rows, "latency_ms": latency_ms,
+                       "blocks_total": result.blocks_total, "blocks_skipped": result.blocks_skipped,
+                       "rows_skipped": result.rows_skipped,
                        "top_k": [[(p["id"], p["score"]) for p in row]
                                  for row in result.candidates]})
     peak = torch.cuda.max_memory_allocated()
@@ -96,10 +115,15 @@ def _measure(index: ExactIndex, queries: torch.Tensor, dates: list[str], k: int,
         profiles.append({**phases, "end_to_end": (time.perf_counter() - start) * 1000})
     transfer_fraction = statistics.median(p["transfer"] / p["end_to_end"] for p in profiles)
     times = sorted(trial["latency_ms"] for trial in trials)
+    blocks_total = sum(t["blocks_total"] for t in trials)
+    blocks_skipped = sum(t["blocks_skipped"] for t in trials)
     return {"status": "ok", "trials": repeats, "queries": repeats * batch,
             "queries_per_second": repeats * batch * 1000 / sum(times),
             "p95_batch_ms": times[math.ceil(0.95 * repeats) - 1],
             "peak_allocated_bytes": peak, "peak_reserved_bytes": reserved,
+            "warm_allocated_bytes": warm_cuda_bytes, "blocks_total": blocks_total,
+            "blocks_skipped": blocks_skipped, "block_skip_ratio": blocks_skipped / blocks_total,
+            "rows_skipped": sum(t["rows_skipped"] for t in trials),
             "transfer_to_profiled_end_to_end_ratio": transfer_fraction,
             "phase_median_ms": {phase: statistics.median(p[phase] for p in profiles)
                                      for phase in profiles[0]},
@@ -135,7 +159,8 @@ def _compare(trials: list, query_rows: list, reference: list, score_for_id) -> d
 
 def benchmark(sample_path: Path, output: Path, embedding_model: str, *, seed: int, k: int,
               query_batches: list[int], blocks: list[int], stress_rows: list[int],
-              budget_mib: int, repeats: int) -> dict:
+              budget_mib: int, repeats: int, methods: list[str] | None = None,
+              rerank_pool: int | None = None, temporal_rows: int | None = None) -> dict:
     if not torch.cuda.is_available():
         raise RuntimeError("GPU retrieval benchmark requires CUDA")
     if (k < 1 or repeats < 1 or budget_mib < 1 or not query_batches or not blocks
@@ -148,6 +173,21 @@ def benchmark(sample_path: Path, output: Path, embedding_model: str, *, seed: in
         raise ValueError("Sample needs passages and enough questions for the largest batch")
     if any(rows <= len(passages) for rows in stress_rows):
         raise ValueError("Each stress corpus size must exceed the sample corpus size")
+    if methods is not None and (not methods or any(method not in BENCHMARK_METHODS for method in methods)):
+        raise ValueError("Select at least one supported benchmark method")
+    if rerank_pool is not None and rerank_pool < k:
+        raise ValueError("Benchmark rerank_pool must be at least k")
+    if temporal_rows is not None and temporal_rows not in stress_rows:
+        raise ValueError("Temporal rows must match a configured stress corpus size")
+    dates = [q["as_of"] for q in questions]
+    cohorts = {}
+    if temporal_rows is not None:
+        months = sorted({day[:7] for day in dates})
+        if len(months) < 3 or len({p["snapshot_date"][:7] for p in passages}) < 3:
+            raise ValueError("Temporal benchmark requires at least three real snapshot and query months")
+        for i, label in enumerate(("early", "middle", "late")):
+            included = set(months[i * len(months) // 3:(i + 1) * len(months) // 3])
+            cohorts[label] = [row for row, day in enumerate(dates) if day[:7] in included]
     if subprocess.check_output(["git", "status", "--porcelain"], text=True).strip():
         raise RuntimeError("Commit and synchronize core code before benchmarking")
     gpu = torch.cuda.get_device_properties(0)
@@ -172,12 +212,17 @@ def benchmark(sample_path: Path, output: Path, embedding_model: str, *, seed: in
                 "tie_policy": "ascending passage ID for equal computed scores",
                 "atol": ATOL, "rtol": RTOL, "warmup_batches_per_setting": 3,
                 "query_ids": [q["id"] for q in questions], "query_batches": query_batches,
-                "requested_blocks": blocks, "stress_rows": stress_rows, "requested_repeats": repeats}
+                "requested_blocks": blocks, "stress_rows": stress_rows, "requested_repeats": repeats,
+                "methods": list(LEGACY_METHODS) if methods is None else methods,
+                "fixed_block_sizes": methods is not None, "rerank_pool_requested": rerank_pool,
+                "temporal_rows": temporal_rows,
+                "temporal_cohorts": {label: {"query_rows": rows, "min_as_of": min(dates[r] for r in rows),
+                                             "max_as_of": max(dates[r] for r in rows)}
+                                     for label, rows in cohorts.items()}}
     vectors, queries = encode(passages, questions, embedding_model)
     torch.save({"documents": vectors, "queries": queries, "passage_ids": [p["id"] for p in passages],
                 "question_ids": metadata["query_ids"]}, output / "vectors.pt")
     real = ExactIndex(vectors, passages)
-    dates = [q["as_of"] for q in questions]
     stress_date = min(dates)
     extra_count = max(stress_rows, default=len(passages)) - len(passages)
     if extra_count:
@@ -192,8 +237,78 @@ def benchmark(sample_path: Path, output: Path, embedding_model: str, *, seed: in
     torch.cuda.set_per_process_memory_fraction(budget / total, 0)
     store = Store(output / "trace.sqlite3")
     settings = []
+
+    def run_configurations(index, version_id, configurations, *, cohort=None, reference_index=None):
+        reference_index = index if reference_index is None else reference_index
+        reference = _cpu_reference(reference_index, queries, dates, k)
+        passage_ids = [p["id"] for p in reference_index.passages]
+        extra_scores = {}
+
+        def score_for_id(query_row, passage_id):
+            key = (query_row, passage_id)
+            if key not in extra_scores:
+                vector_row = bisect_left(passage_ids, passage_id)
+                extra_scores[key] = torch.dot(queries[query_row].double(),
+                                              reference_index.vectors[vector_row].double()).item()
+            return extra_scores[key]
+
+        query_sets = {None: list(range(len(dates)))} if cohort is None else cohort
+        for label, query_indices in query_sets.items():
+            for batch in sorted(set(query_batches)):
+                for method, block in configurations:
+                    width = block
+                    pool = (min(len(index.passages), rerank_pool or max(64, 8 * k))
+                            if method == "two-stage-fp16-rerank" else None)
+                    index.reuse_buffers = method in (
+                        "blocked-overlap-reuse", "two-stage-fp16-rerank", "temporal-pruned-overlap")
+                    if label is not None:
+                        index.reuse_buffers = True
+                    attempts = []
+                    setting = _settings(index, batch, block, method, width, pool)
+                    suffix = f"-{label}" if label else ""
+                    setting_id = f"{version_id}-q{batch}-{method}-{block or 'all'}{suffix}"
+                    while True:
+                        if setting["estimated_minimum_cuda_bytes"] > budget:
+                            measured = {"status": "skipped_budget_estimate"}
+                        else:
+                            torch.cuda.empty_cache()
+                            torch.cuda.reset_peak_memory_stats()
+                            try:
+                                measured, top_k = _measure(index, queries, dates, k, batch, width,
+                                                           repeats, method, pool, query_indices)
+                            except torch.cuda.OutOfMemoryError:
+                                measured = {"status": "allocator_out_of_memory",
+                                            "peak_allocated_bytes": torch.cuda.max_memory_allocated(),
+                                            "peak_reserved_bytes": torch.cuda.max_memory_reserved()}
+                            else:
+                                measured.update(_compare(top_k, [trial["query_rows"] for trial in
+                                                        measured["trials_detail"]], reference, score_for_id))
+                            finally:
+                                index.clear_buffers()
+                            if measured["status"] == "ok":
+                                break
+                        attempts.append({"block_rows": setting["working_block_rows"],
+                                         "estimated_minimum_cuda_bytes": setting["estimated_minimum_cuda_bytes"],
+                                         **measured})
+                        if methods is not None or label is not None or width is None or setting["working_block_rows"] <= k:
+                            break
+                        width = max(k, setting["working_block_rows"] // 2)
+                        setting = _settings(index, batch, block, method, width, pool)
+                    measured["budget_attempts"] = attempts
+                    if label is not None:
+                        setting["temporal_cohort"] = label
+                    store.put(setting_id, "retrieval_benchmark", {**setting, **measured}, version_id)
+                    compact = {key: value for key, value in measured.items()
+                               if key not in {"trials_detail", "phase_profiles"}}
+                    settings.append({"id": setting_id, **setting, **compact})
+                    print(json.dumps(settings[-1]), flush=True)
+
     try:
         store.put("manifest", "manifest", metadata)
+        selected_methods = LEGACY_METHODS if methods is None else list(dict.fromkeys(methods))
+        configurations = ([("full", None)] if "full" in selected_methods else [])
+        configurations += [(method, block) for method in selected_methods if method != "full"
+                           for block in sorted(set(blocks))]
         for size in [len(passages), *sorted(set(stress_rows))]:
             real_only = size == len(passages)
             if real_only:
@@ -212,55 +327,30 @@ def benchmark(sample_path: Path, output: Path, embedding_model: str, *, seed: in
                           "sorted_vector_sha256": hashlib.sha256(
                               memoryview(index.vectors.contiguous().numpy()).cast("B")).hexdigest()}
             store.put(version_id, "index", index_meta, "manifest")
-            reference = _cpu_reference(index, queries, dates, k)
-            passage_ids = [p["id"] for p in index.passages]
-            extra_scores = {}
-
-            def score_for_id(query_row, passage_id):
-                key = (query_row, passage_id)
-                if key not in extra_scores:
-                    vector_row = bisect_left(passage_ids, passage_id)
-                    extra_scores[key] = torch.dot(queries[query_row].double(),
-                                                  index.vectors[vector_row].double()).item()
-                return extra_scores[key]
-
-            configurations = [("full", None)] + [(method, block) for method in METHODS if method != "full"
-                                                  for block in sorted(set(blocks))]
-            for batch in sorted(set(query_batches)):
-                for method, block in configurations:
-                    width = block
-                    attempts = []
-                    setting = _settings(index, batch, block, method, width)
-                    setting_id = f"{version_id}-q{batch}-{method}-{block or 'all'}"
-                    while True:
-                        if setting["estimated_minimum_cuda_bytes"] > budget:
-                            measured = {"status": "skipped_budget_estimate"}
-                        else:
-                            torch.cuda.empty_cache()
-                            torch.cuda.reset_peak_memory_stats()
-                            try:
-                                measured, top_k = _measure(index, queries, dates, k, batch, width, repeats, method)
-                            except torch.cuda.OutOfMemoryError:
-                                measured = {"status": "allocator_out_of_memory",
-                                            "peak_allocated_bytes": torch.cuda.max_memory_allocated(),
-                                            "peak_reserved_bytes": torch.cuda.max_memory_reserved()}
-                            else:
-                                measured.update(_compare(top_k, [trial["query_rows"] for trial in
-                                                        measured["trials_detail"]], reference, score_for_id))
-                                break
-                        attempts.append({"block_rows": setting["working_block_rows"],
-                                         "estimated_minimum_cuda_bytes": setting["estimated_minimum_cuda_bytes"],
-                                         **measured})
-                        if width is None or setting["working_block_rows"] <= k:
-                            break
-                        width = max(k, setting["working_block_rows"] // 2)
-                        setting = _settings(index, batch, block, method, width)
-                    measured["budget_attempts"] = attempts
-                    store.put(setting_id, "retrieval_benchmark", {**setting, **measured}, version_id)
-                    compact = {key: value for key, value in measured.items()
-                               if key not in {"trials_detail", "phase_profiles"}}
-                    settings.append({"id": setting_id, **setting, **compact})
-                    print(json.dumps(settings[-1]), flush=True)
+            run_configurations(index, version_id, configurations)
+            if size == temporal_rows:
+                real_days = [p["snapshot_date"] for p in passages]
+                synthetic_days = [real_days[row % len(real_days)] for row in range(count)]
+                random.Random(seed).shuffle(synthetic_days)
+                stress_days = {p["id"]: day for p, day in zip(added, synthetic_days, strict=True)}
+                temporal_passages = [{**p, "snapshot_date": stress_days[p["id"]]} if p["id"] in stress_days else p
+                                     for p in index.passages]
+                temporal_indexes = {sort_by: ExactIndex(index.vectors, temporal_passages, sort_by=sort_by)
+                                    for sort_by in ("id", "date")}
+                for sort_by, temporal_index in temporal_indexes.items():
+                    temporal_id = f"{version_id}-temporal-{sort_by}"
+                    store.put(temporal_id, "index", {
+                        **index_meta, "sort_by": sort_by, "stress_date": None,
+                        "stress_date_policy": "cycle frozen passage dates and shuffle with manifest seed",
+                        "sorted_date_sha256": hashlib.sha256(
+                            memoryview(temporal_index.dates.numpy()).cast("B")).hexdigest(),
+                        "sorted_vector_sha256": hashlib.sha256(
+                            memoryview(temporal_index.vectors.numpy()).cast("B")).hexdigest(),
+                    }, "manifest")
+                    method = "temporal-pruned-overlap" if sort_by == "date" else "blocked-overlap-reuse"
+                    run_configurations(temporal_index, temporal_id,
+                                       [(method, block) for block in sorted(set(blocks))],
+                                       cohort=cohorts, reference_index=temporal_indexes["id"])
     finally:
         store.close()
         torch.cuda.empty_cache()
