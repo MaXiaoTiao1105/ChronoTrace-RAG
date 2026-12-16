@@ -4,6 +4,7 @@ import unittest
 from rag_diag.diagnosis.semantic import QuestionAwareVerifier, check_items, scope_constraints, parse_object, copied_statement
 from rag_diag.repair.controller import RepairController
 from rag_diag.diagnosis.fact_graph import build_fact_graph
+from rag_diag.diagnosis.root_cause import diagnose
 
 
 class Support:
@@ -73,6 +74,52 @@ class SemanticVerificationTest(unittest.TestCase):
         for value in [0.6, float("nan")]:
             v = self.verifier([{"id":0,"covered":True,"claim":"17 authors won"}], support=value)
             self.assertEqual(v({"text":"How many won?"}, {"text":"Of those nominated, 17 won."}, "17")["status"], "review")
+
+    def test_gray_zone_requires_supported_old_claim_and_bound_context(self):
+        question = {"text": "Where is the main office?", "doc_id": "office", "as_of": "2024-06-01"}
+        old = {"id": "office@2024-01-01", "doc_id": "office", "snapshot_date": "2024-01-01",
+               "title": "January", "text": "The headquarters is in Boston."}
+        latest = {"id": "office@2024-06-01", "doc_id": "office", "snapshot_date": "2024-06-01",
+                  "text": "The headquarters is in Chicago."}
+        catalog = [old, latest]
+        for new_score, old_score, detected in [(0.25, 0.92, True), (0.25, 0.2, False), (0.47, 0.85, False)]:
+            with self.subTest(new_score=new_score, old_score=old_score):
+                verifier = self.verifier([{"id": 0, "covered": True, "claim": "The main office is in Boston."}])
+                inputs = []
+                def score(evidence, claims):
+                    inputs.append((evidence, claims))
+                    return [new_score if len(inputs) == 1 else old_score]
+                verifier.support.score = score
+                check = verifier(question, latest, "Boston.", previous_passage=old)
+                self.assertEqual(check["status"], "review")
+                self.assertEqual(check["previous_passage_id"], old["id"])
+                self.assertEqual(check["old_support_input"], "January\n" + old["text"])
+                self.assertEqual(check["old_support_scores"], [old_score])
+                self.assertEqual(check["contrastive_deltas"], [old_score - new_score])
+                self.assertIs(inputs[0][1], inputs[1][1])
+                run = {"question": question, "answer": "Boston.", "context": [latest],
+                       "candidates": [latest], "index_version": "index", "index_passage_ids": [latest["id"]]}
+                result = diagnose(run, catalog, semantic_result=check, contrastive=True)
+                self.assertEqual(result["cause"], "generation_conflict" if detected else "no_version_fault_detected")
+                self.assertEqual(diagnose(run, catalog, semantic_result=check)["cause"], "no_version_fault_detected")
+                if detected:
+                    self.assertEqual(result["evidence"][-1]["verification_mode"], "contrastive")
+                    for changes, cause in [
+                        ({"answer": "No, it is not Boston."}, "no_version_fault_detected"),
+                        ({"answer": "I cannot answer."}, "no_version_fault_detected"),
+                        ({"context": [{**latest, "text": "changed"}]}, "no_version_fault_detected"),
+                        ({"context": []}, "context_omission"),
+                        ({"candidates": []}, "retrieval_miss"),
+                        ({"index_passage_ids": []}, "stale_index"),
+                    ]:
+                        self.assertEqual(diagnose({**run, **changes}, catalog, semantic_result=check,
+                                                  contrastive=True)["cause"], cause)
+                    for stale_check in [{**check, "old_support_input": "changed"}, {**check, "claims": []}]:
+                        self.assertEqual(diagnose(run, catalog, semantic_result=stale_check, contrastive=True)["cause"],
+                                         "no_version_fault_detected")
+                    single = {**check, "support_scores": [0.08], "status": "fail"}
+                    self.assertEqual(diagnose(run, catalog, semantic_result=single)["evidence"][-1]["verification_mode"],
+                                     "single_side")
 
     def test_scope_constraints_check_asserted_values_not_target_selection(self):
         self.assertEqual(scope_constraints("Nearly 820 books and 12 shelves.", "820 books", ["820 books"]), ["scope_not_preserved"])

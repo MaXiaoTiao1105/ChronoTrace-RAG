@@ -9,7 +9,9 @@ from rag_diag.storage.database import Store
 
 
 def verify_saved(database: Path, output: Path, generation_model: str, verifier_model: str,
-                 *, offset=0, limit=None, repair=False, support_threshold=0.9):
+                 *, offset=0, limit=None, repair=False, support_threshold=0.9,
+                 contrastive=False, require_citation=True):
+    from rag_diag.diagnosis.semantic import VERIFIER_VERSION, previous_snapshot
     from rag_diag.generation.client import Generator
     import torch
     from rag_diag.repair.runtime import repair_run
@@ -37,7 +39,8 @@ def verify_saved(database: Path, output: Path, generation_model: str, verifier_m
                     "source_run_ids": [r["id"] for r in rows], "offset": offset, "limit": limit,
                     "generation_model": fingerprint(generation_model), "verifier_model": fingerprint(verifier_model),
                     "support_threshold": support_threshold, "repair": repair, "seed": 42,
-                    "verifier_version": "question-support-v2"}
+                    "verifier_version": VERIFIER_VERSION, "contrastive": contrastive,
+                    "require_citation": require_citation}
         (output/"manifest.json").write_text(json.dumps(manifest, indent=2))
         store = Store(output/"trace.sqlite3")
         summaries = []
@@ -55,15 +58,20 @@ def verify_saved(database: Path, output: Path, generation_model: str, verifier_m
                 rid = uuid.uuid4().hex
                 store.put(rid, "run", {**run, "source_run_id": row["id"]})
                 if repair:
-                    result = repair_run(store, rid, catalog, generator)
+                    result = repair_run(store, rid, catalog, generator, contrastive=contrastive,
+                                        require_citation=require_citation)
                     status, answer = result["final_status"], result["answer"]
                 else:
                     eligible = [p for p in catalog if p["doc_id"] == run["question"]["doc_id"]
                                 and p["snapshot_date"] <= run["question"]["as_of"]]
                     passage = max(eligible, key=lambda p:p["snapshot_date"]) if eligible else None
                     grounded = passage and any(p.get("id") == passage["id"] and p.get("text") == passage["text"] for p in run["context"])
-                    result = (generator.verifier(run["question"], passage, run["answer"]) if grounded else
-                              {"status":"review", "reasons":["applicable_evidence_missing"], "retryable":False})
+                    if grounded:
+                        prior = previous_snapshot(eligible, passage) if contrastive else None
+                        result = (generator.verifier(run["question"], passage, run["answer"], previous_passage=prior)
+                                  if prior else generator.verifier(run["question"], passage, run["answer"]))
+                    else:
+                        result = {"status":"review", "reasons":["applicable_evidence_missing"], "retryable":False}
                     store.put("verification-"+rid, "answer_verification", result, rid)
                     status, answer = result["status"], run["answer"]
                 summaries.append({"run_id":rid, "source_run_id":row["id"],

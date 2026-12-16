@@ -77,6 +77,65 @@ class RepairControllerTest(unittest.TestCase):
         self.assertEqual(len(result["attempts"]), 1)
         self.assertIn("repair_review", [record[1] for record in store.records])
 
+    def test_semantic_citation_repair_reuses_check_and_retains_original(self):
+        for original in ["There are between 10 and 12 teams.", "There are between 10 and 12 teams. [2024-09-01]"]:
+            with self.subTest(original=original):
+                store = MemoryStore()
+                checked = []
+                def verify(question, passage, answer):
+                    checked.append(answer)
+                    return {"status": "pass", "reasons": [], "retryable": False}
+                def no_generation(*args):
+                    self.fail("Citation repair must not generate")
+                result = RepairController(store, no_generation, verifier=verify).run({
+                    "run_id": "cite", "question": self.question, "expected_fact_graph": self.expected,
+                    "answer": original, "context": [self.passage], "candidates": [self.passage],
+                    "require_citation": True})
+                self.assertEqual(checked, [original])
+                self.assertEqual(result["final_status"], "pass")
+                self.assertEqual(result["answer"], "There are between 10 and 12 teams. [league@2024-09-01]")
+                self.assertEqual(result["cited_passage_ids"], [self.passage["id"]])
+                self.assertEqual(result["all_answers"][0]["answer"], original)
+                self.assertEqual(store.records[0][2]["candidates"], [self.passage])
+                attempt = result["attempts"][0]
+                self.assertEqual(attempt["repair_plan"]["cause"], "citation_only")
+                self.assertEqual(attempt["generation_time"], 0)
+                self.assertTrue(attempt["reused_semantic_verification"])
+
+    def test_contrastive_review_regenerates_then_repairs_citation(self):
+        generated = []
+        original = "There are many teams."
+        def verify(question, passage, answer):
+            return ({"status": "review", "reasons": ["claim_not_supported"], "retryable": False}
+                    if answer == original else {"status": "pass", "reasons": [], "retryable": False})
+        def generate(question, context, prompt, mode):
+            generated.append(prompt)
+            return {"answer": "There are between 10 and 12 teams."}
+        result = RepairController(MemoryStore(), generate, verifier=verify, max_retries=1).run({
+            "question": self.question, "expected_fact_graph": self.expected,
+            "answer": original, "context": [self.passage], "require_citation": True,
+            "diagnosis": {"cause": "generation_conflict", "evidence": [{"verification_mode": "contrastive"}]}})
+        self.assertEqual(result["final_status"], "pass")
+        self.assertEqual(len(generated), 1)
+        self.assertIn("Use the exact citation [league@2024-09-01].", generated[0][0]["content"])
+        self.assertEqual([a["repair_action"] for a in result["attempts"]], ["regenerate_answer", "repair_citation"])
+
+    def test_joint_semantic_support_cannot_be_rebound_to_one_passage(self):
+        from rag_diag.trace.input import context_bundle
+
+        context = [self.passage, {"id": "rules", "text": "The league has two divisions."}]
+        bundle = context_bundle(context)
+        expected = {"passage_id": bundle["id"], "evidence_text": bundle["text"],
+                    "evidence_passages": bundle["evidence_passages"]}
+        def no_generation(*args):
+            self.fail("Ambiguous citation must go to review")
+        result = RepairController(MemoryStore(), no_generation,
+            verifier=lambda *args: {"status": "pass", "reasons": [], "retryable": False}).run({
+                "question": self.question, "expected_fact_graph": expected, "answer": "There are 10 to 12 teams.",
+                "context": context, "require_citation": True})
+        self.assertEqual(result["final_status"], "review")
+        self.assertEqual(result["attempts"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

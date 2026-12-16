@@ -16,6 +16,8 @@ def build_repair_prompt(
     context: list[dict] | None = None,
     previous_answer: str = "",
     semantic_check: dict | None = None,
+    *,
+    require_citation: bool = False,
 ) -> list[dict]:
     """Build an open-field repair prompt from recorded evidence.
 
@@ -78,6 +80,19 @@ def build_repair_prompt(
         instruction = instruction.replace(
             "Select the latest supplied snapshot at or before the question "
             "date; facts persist until superseded. ", "")
+    if require_citation:
+        text, payload_text = instruction.split("\n\nRepair input (JSON):\n", 1)
+        text = text.replace("A visible citation is optional; provenance is recorded internally. ", "")
+        text = text.replace("If citing, copy one of available_citation_formats exactly; never copy a placeholder. ", "")
+        text = text.replace("Return one brief direct answer; citations are optional.", "Return one brief direct answer.")
+        allowed = [f'[{p["id"]}]' for p in material if p["id"]]
+        target = f'[{expected_fact_graph.get("passage_id")}]'
+        if target in allowed:
+            allowed = [target]
+        text += (" End every supported answer with its exact bracketed passage ID from the supplied evidence. "
+                 "Use the exact citation" + (" " + ", ".join(allowed) if allowed else " [passage_id]") +
+                 ". Copy the identifier verbatim. For Unknown, omit the citation.")
+        instruction = text + "\n\nRepair input (JSON):\n" + payload_text
     return [
         {"role": "system", "content": instruction},
         {"role": "user", "content": question.get("text", "")},

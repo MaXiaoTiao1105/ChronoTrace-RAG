@@ -2,6 +2,9 @@
 
 import re
 
+from rag_diag.diagnosis.semantic import (
+    VERIFIER_VERSION, answer_body, contrastive_candidate, previous_snapshot, support_input, valid_scores,
+)
 
 # Keep connected values together so that a shared endpoint or line number
 # cannot by itself establish a conflict.
@@ -58,23 +61,39 @@ def _generation_conflict(run: dict, latest: dict, eligible: list[dict]) -> dict 
             "old_value": old, "current_value": new, "observed_value": observed[0]}
 
 
-def _verified_conflict(run, latest, result):
+def _verified_conflict(run, latest, result, *, previous=None):
     """Only a completed MiniCheck failure bound to the actual supplied passage."""
-    from rag_diag.diagnosis.semantic import VERIFIER_VERSION
-
     scores = result.get("support_scores") or []
     claims = result.get("claims") or []
-    return (bool(latest.get("text")) and result.get("version") == VERIFIER_VERSION and result.get("status") == "fail"
+    bound = (bool(latest.get("text")) and result.get("version") == VERIFIER_VERSION
             and "claim_not_supported" in result.get("reasons", [])
             and result.get("evidence_passage_id") == latest["id"]
-            and result.get("support_input") == (latest.get("title", "") + "\n" + latest["text"]).strip()
+            and result.get("support_input") == support_input(latest)
             and any(p["id"] == latest["id"] and p.get("text") == latest["text"] for p in run["context"])
-            and bool(run.get("answer")) and len(scores) == len(claims) > 0
-            and all(type(s) in (float, int) and 0 <= s <= 1 for s in scores)
-            and min(scores) <= 0.1)
+            and bool(run.get("answer")) and valid_scores(scores, claims))
+    if not bound:
+        return None
+    if result.get("status") == "fail" and min(scores) <= 0.1:
+        return {"verification_mode": "single_side"}
+    if (not previous or result.get("status") not in {"review", "fail"}
+            or result.get("previous_passage_id") != previous["id"]
+            or result.get("old_support_input") != support_input(previous)
+            or not contrastive_candidate(answer_body(run["answer"]))
+            or not all(isinstance(claim, str) and claim.strip() for claim in claims)):
+        return None
+    old_scores, new_scores = result.get("old_support_scores"), result.get("model_support_scores")
+    if not valid_scores(old_scores, claims) or not valid_scores(new_scores, claims):
+        return None
+    deltas = [old - new for old, new in zip(old_scores, new_scores, strict=True)]
+    if result.get("contrastive_deltas") != deltas:
+        return None
+    matches = [{"claim": claim, "old_score": old, "new_score": new, "delta": delta}
+               for claim, old, new, delta, effective in zip(claims, old_scores, new_scores, deltas, scores, strict=True)
+               if old >= 0.8 and new <= 0.5 and delta >= 0.4 and effective <= 0.5]
+    return {"verification_mode": "contrastive", "matched_claims": matches} if matches else None
 
 
-def diagnose(run: dict, catalog: list[dict], *, semantic_result=None) -> dict:
+def diagnose(run: dict, catalog: list[dict], *, semantic_result=None, contrastive=False) -> dict:
     question = run.get("question") or {}
     absent = ["question." + k for k in ("doc_id", "as_of") if not question.get(k)]
     if absent:
@@ -119,10 +138,13 @@ def diagnose(run: dict, catalog: list[dict], *, semantic_result=None) -> dict:
         cause = "generation_conflict" if conflict else "no_version_fault_detected"
         if conflict:
             evidence.append({"numeric_version_conflict": conflict})
-        elif semantic_result and _verified_conflict(run, latest, semantic_result):
-            cause = "generation_conflict"
-            evidence.append({"semantic_conflict": semantic_result})
-            used_semantic_verification = True
+        elif semantic_result:
+            previous = previous_snapshot(eligible, latest) if contrastive else None
+            verified = _verified_conflict(run, latest, semantic_result, previous=previous)
+            if verified:
+                cause = "generation_conflict"
+                evidence.append({"semantic_conflict": semantic_result, **verified})
+                used_semantic_verification = True
     return {"cause": cause, "expected_passage": latest["id"], "evidence": evidence,
             "used_semantic_verification": used_semantic_verification,
             "limitation": "Document-scoped version chain with optional verified claim support"}

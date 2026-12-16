@@ -9,10 +9,50 @@ import time
 from rag_diag.diagnosis.fact_graph import CITATION, SNAPSHOT, VALUE, normalize
 
 VERIFIER_VERSION = "question-support-v2"
+REFUSAL = re.compile(
+    r"\b(?:unknown|cannot|can['’]t|unable to|insufficient|unclear|not enough|"
+    r"no (?:answer|information|evidence)|(?:do|does) not know|don['’]t know)\b"
+    r"|未知|无法(?:回答|判断|确定)|资料不足|没有足够", re.I)
 SCOPE_OPERATORS = {"about": "approx", "around": "approx", "approximately": "approx",
                    "nearly": "nearly", "almost": "nearly", "up to": "upper", "at most": "upper",
                    "over": "greater", "more than": "greater", "at least": "lower",
                    "under": "less", "less than": "less", "between": "between"}
+
+
+def answer_body(answer: str) -> str:
+    return SNAPSHOT.sub(" ", CITATION.sub(" ", answer)).strip()
+
+
+def support_input(passage: dict) -> str:
+    return (passage.get("title", "") + "\n" + passage["text"]).strip()
+
+
+def is_previous_snapshot(passage: dict, previous: dict) -> bool:
+    return bool(passage.get("doc_id") and previous.get("doc_id") == passage["doc_id"]
+                and passage.get("id") and previous.get("id") and previous["id"] != passage["id"]
+                and passage.get("snapshot_date") and previous.get("snapshot_date")
+                and previous["snapshot_date"] < passage["snapshot_date"]
+                and isinstance(previous.get("text"), str) and previous["text"].strip())
+
+
+def previous_snapshot(catalog: list[dict], latest: dict) -> dict | None:
+    older = [p for p in catalog if p.get("doc_id") == latest["doc_id"]
+             and p.get("snapshot_date") and p["snapshot_date"] < latest["snapshot_date"]]
+    previous = max(older, key=lambda p: p["snapshot_date"], default=None)
+    if previous and is_previous_snapshot(latest, previous):
+        if all(p == previous or p["snapshot_date"] != previous["snapshot_date"] for p in older):
+            return previous
+    return None
+
+
+def valid_scores(scores, claims) -> bool:
+    return (isinstance(scores, (list, tuple)) and len(scores) == len(claims) > 0
+            and all(type(s) in (float, int) and 0 <= s <= 1 for s in scores))
+
+
+def contrastive_candidate(body: str) -> bool:
+    return bool(body and "negation" not in surface_fields(body) and not REFUSAL.search(body)
+                and not re.search(r"\b(?:neither|nor|without|formerly|previously)\b|并非|不是|从未|不适用", body, re.I))
 
 
 def surface_fields(text: str) -> set[str]:
@@ -178,9 +218,9 @@ class QuestionAwareVerifier:
         self.audit, self.support, self.threshold = audit, support, threshold
         self.requirements = {}
 
-    def __call__(self, question: dict, passage: dict, answer: str) -> dict:
+    def __call__(self, question: dict, passage: dict, answer: str, *, previous_passage: dict | None = None) -> dict:
         start = time.perf_counter()
-        body = SNAPSHOT.sub(" ", CITATION.sub(" ", answer)).strip()
+        body = answer_body(answer)
         result = {"version": VERIFIER_VERSION, "status": "review", "reasons": [],
                   "retryable": False, "support_threshold": self.threshold,
                   "evidence_passage_id": passage.get("id"), "audit_calls": []}
@@ -210,7 +250,7 @@ class QuestionAwareVerifier:
             if missing:
                 result.update(status="fail", reasons=["missing_requested_field"], missing=missing, retryable=True)
             if claims:
-                evidence = (passage.get("title", "") + "\n" + passage["text"]).strip()
+                evidence = support_input(passage)
                 result["support_input"] = evidence
                 scores = self.support.score(evidence, claims)
                 result["model_support_scores"] = scores
@@ -233,6 +273,19 @@ class QuestionAwareVerifier:
                 raise ValueError("No verifiable claims")
             if constraints:
                 result.update(status="fail", reasons=list(dict.fromkeys(result["reasons"] + constraints)), retryable=True)
+            if (previous_passage and is_previous_snapshot(passage, previous_passage)
+                    and result["status"] != "pass" and claims and contrastive_candidate(body)):
+                old_input = support_input(previous_passage)
+                result.update(previous_passage_id=previous_passage["id"], old_support_input=old_input)
+                try:
+                    old_scores = self.support.score(old_input, claims)
+                    new_scores = result["model_support_scores"]
+                    if not valid_scores(old_scores, claims):
+                        raise ValueError("Invalid old support scores")
+                    result.update(old_support_scores=old_scores,
+                                  contrastive_deltas=[old - new for old, new in zip(old_scores, new_scores, strict=True)])
+                except (ValueError, TypeError, KeyError) as error:
+                    result["contrastive_error"] = str(error)
         except (ValueError, TypeError, KeyError, json.JSONDecodeError) as error:
             result.update(status="review", reasons=["verification_incomplete"], retryable=False,
                           verification_error=str(error))

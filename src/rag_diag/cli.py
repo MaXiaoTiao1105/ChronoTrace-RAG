@@ -100,6 +100,12 @@ def main():
     verify.add_argument("--offset", type=int, default=0)
     verify.add_argument("--limit", type=int)
     verify.add_argument("--repair", action="store_true", help="Repair only after the new checks identify an error")
+    for command in (diagnose, faults, verify):
+        command.add_argument("--contrastive", action=argparse.BooleanOptionalAction, default=True,
+                             help="Compare rejected claims with the previous version when MiniCheck is available")
+    for command in (faults, verify):
+        command.add_argument("--require-citation", action=argparse.BooleanOptionalAction, default=True,
+                             help="Require exact passage ID citations on repaired answers")
     recorded = commands.add_parser("repair-traces", help="Repair dataset-independent JSONL records")
     recorded.add_argument("--input", type=Path, required=True)
     recorded.add_argument("--output", type=Path, required=True)
@@ -147,7 +153,8 @@ def main():
         from rag_diag.trace.verification import verify_saved
         result = verify_saved(args.database, args.output, args.generation_model, args.verifier_model,
                               offset=args.offset, limit=args.limit, repair=args.repair,
-                              support_threshold=args.support_threshold)
+                              support_threshold=args.support_threshold, contrastive=args.contrastive,
+                              require_citation=args.require_citation)
     elif args.command == "repair-metrics":
         from rag_diag.evaluation.repair_metrics import summarize_repair_records
         from rag_diag.storage.database import Store
@@ -177,7 +184,8 @@ def main():
         from rag_diag.faults.replay import replay_faults
         result = replay_faults(args.cases, args.generation_model, args.output,
                                generation_fault_mode=args.generation_fault_mode,
-                               verifier_model=args.verifier_model, support_threshold=args.support_threshold)
+                               verifier_model=args.verifier_model, support_threshold=args.support_threshold,
+                               contrastive=args.contrastive, require_citation=args.require_citation)
     elif args.command == "benchmark-e2e-check":
         from rag_diag.trace.retrieval_benchmark import benchmark_e2e
         result = benchmark_e2e(args.source, args.sample, args.question_id, args.output,
@@ -222,7 +230,7 @@ def main():
                 else:
                     catalog = store.lookup(result.get("catalog_id", "catalog"), {}).get("passages", [])
                     check = store.lookup("verification-" + args.id) if args.semantic else None
-                    result = diagnose(result, catalog, semantic_result=check)
+                    result = diagnose(result, catalog, semantic_result=check, contrastive=args.contrastive)
         finally:
             store.close()
     print(json.dumps(result, indent=2))

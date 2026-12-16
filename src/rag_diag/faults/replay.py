@@ -56,7 +56,7 @@ def load(source, sample_path):
 def record(store, catalog, catalog_id, index, index_id, query, question, generator, k, *,
            drop_current=False, direct_support=None, stale_reply=None, parent=None,
            mode="exact-id", repair_attempt=0, repair_reason=None, previous=None,
-           prompt_version=None, stage=None, device="cuda"):
+           prompt_version=None, stage=None, device="cuda", contrastive=False):
     start = time.perf_counter()
     candidates = index.search(query.unsqueeze(0), [question["as_of"]], k, device=device).candidates[0]
     context = select_context(candidates, index.passages, question["as_of"], question["doc_id"])
@@ -119,9 +119,13 @@ def record(store, catalog, catalog_id, index, index_id, query, question, generat
     store.put(rid, "run", evidence, parent)
     check = None
     if getattr(generator, "verifier", None) and any(p["id"] == expected["id"] for p in context):
-        check = generator.verifier(question, expected, evidence["answer"])
+        from rag_diag.diagnosis.semantic import previous_snapshot
+        prior = previous_snapshot(catalog, expected) if contrastive and any(
+            p["id"] == expected["id"] and p.get("text") == expected["text"] for p in context) else None
+        check = (generator.verifier(question, expected, evidence["answer"], previous_passage=prior)
+                 if prior else generator.verifier(question, expected, evidence["answer"]))
         store.put("verification-" + rid, "answer_verification", check, rid)
-    diagnosis = diagnose(evidence, catalog, semantic_result=check)
+    diagnosis = diagnose(evidence, catalog, semantic_result=check, contrastive=contrastive)
     store.put(f"diagnosis-{rid}", "diagnosis", diagnosis, rid)
     output_rule = diagnose_output(evidence)
     store.put(f"output-check-{rid}", "diagnosis_output_only", output_rule, rid)
@@ -133,7 +137,8 @@ def record(store, catalog, catalog_id, index, index_id, query, question, generat
             "fact_reasons": evidence["fact_check"]["reasons"]}
 
 
-def replay_case(store, generator, case, *, generation_fault_mode="simulated", device="cuda"):
+def replay_case(store, generator, case, *, generation_fault_mode="simulated", device="cuda",
+                contrastive=False, require_citation=True):
     qid = case["question_id"]
     catalog, questions, queries, docs, provenance = load(Path(case["source"]), Path(case["sample"]))
     catalog_id = f"{qid}-catalog"
@@ -161,7 +166,8 @@ def replay_case(store, generator, case, *, generation_fault_mode="simulated", de
     def run(stage, title, index, index_id, query_id=qid, parent=None, **changes):
         print(f"\n[{query_id}] {title}", flush=True)
         result = record(store, catalog, catalog_id, index, index_id, queries[query_id],
-                        questions[query_id], generator, provenance["k"], parent=parent, stage=stage, device=device, **changes)
+                        questions[query_id], generator, provenance["k"], parent=parent, stage=stage, device=device,
+                        contrastive=contrastive, **changes)
         experiment[stage] = result
         print(f"  上下文  {', '.join(result['context']) or '空'}", flush=True)
         print(f"  回答    {result['answer']}", flush=True)
@@ -178,6 +184,7 @@ def replay_case(store, generator, case, *, generation_fault_mode="simulated", de
 
         result = repair_run(store, faulty["run_id"], catalog, generator,
                             retrieve_new=retrieve_new, new_index_id=index_id,
+                            contrastive=contrastive, require_citation=require_citation,
                             new_index_passage_ids=[p["id"] for p in index.passages])
         experiment[f"{stage}_repair"] = {"run_id": faulty["run_id"],
             "final_status": result["final_status"], "retries": len(result["attempts"]),
@@ -204,9 +211,6 @@ def replay_case(store, generator, case, *, generation_fault_mode="simulated", de
     labels[generation_fault["run_id"]] = ("prompt_regression" if regression
                                           else "simulated_stale_generation_output")
 
-    support = next(p for p in catalog if p["id"] == case["support_id"])
-    if support["id"] != current["id"]:
-        raise ValueError(f"Repair passage does not match the applicable version for {qid}")
     rebuilt = partial_rebuild_index(store, old_id, question["doc_id"], catalog_id=catalog_id,
                                     run_id=index_fault["run_id"])
     action, fixed_id = rebuilt["repair_id"], rebuilt["index_version"]
@@ -218,9 +222,9 @@ def replay_case(store, generator, case, *, generation_fault_mode="simulated", de
     run("index_fix_context_fault", "对丢段故障也换回新索引", fixed, fixed_id,
         drop_current=True, parent=context_fault["run_id"])
     run("manual_context_index_fault", "保留旧索引，直接提供新版段落", old, old_id,
-        direct_support=support, parent=index_fault["run_id"])
+        direct_support=current, parent=index_fault["run_id"])
     run("manual_context_context_fault", "修复丢段，直接提供新版段落", new, new_id,
-        direct_support=support, parent=context_fault["run_id"])
+        direct_support=current, parent=context_fault["run_id"])
     parent = generation_fault["run_id"]
     options = {}
     if regression:
@@ -239,7 +243,8 @@ def replay_case(store, generator, case, *, generation_fault_mode="simulated", de
 
 
 def replay_faults(cases_path: Path, model_path: Path, output: Path, *, verifier_model=None,
-                  support_threshold=0.9, generation_fault_mode="simulated"):
+                  support_threshold=0.9, generation_fault_mode="simulated",
+                  contrastive=False, require_citation=True):
     cases = json.loads(cases_path.read_text())
     if not cases or len({case["question_id"] for case in cases}) != len(cases):
         raise ValueError("Provide at least one case and unique question IDs")
@@ -257,6 +262,7 @@ def replay_faults(cases_path: Path, model_path: Path, output: Path, *, verifier_
         "gpu": torch.cuda.get_device_name(0), "torch": torch.__version__,
         "cuda": torch.version.cuda, "prompt_mode": "exact-id", "generation_fault_mode": generation_fault_mode,
     }
+    manifest.update(contrastive=contrastive, require_citation=require_citation)
     if verifier_model:
         manifest["verifier"] = {"model": fingerprint(str(verifier_model)),
                                 "support_threshold": support_threshold, "version": "question-support-v2"}
@@ -268,7 +274,8 @@ def replay_faults(cases_path: Path, model_path: Path, output: Path, *, verifier_
         store.put("manifest", "manifest", manifest)
         for case in cases:
             try:
-                experiment, case_labels = replay_case(store, generator, case, generation_fault_mode=generation_fault_mode)
+                experiment, case_labels = replay_case(store, generator, case, generation_fault_mode=generation_fault_mode,
+                                                       contrastive=contrastive, require_citation=require_citation)
             except ValueError as error:
                 experiment, case_labels = {"skipped": {"reason": str(error)}}, {}
                 print(f"[{case['question_id']}] skipped: {error}", flush=True)
